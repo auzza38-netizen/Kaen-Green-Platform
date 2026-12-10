@@ -1,0 +1,206 @@
+{
+  "entities": {
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Delegated admin record keyed by Firebase Auth UID",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "grantedBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered KAEN GREEN workspace user with approval status and allowed menu permissions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["admin", "member"], "maxLength": 20 },
+        "isMasterAdmin": { "type": "boolean" },
+        "allowedTabs": { "type": "array" },
+        "phone": { "type": "string", "maxLength": 50 },
+        "department": { "type": "string", "maxLength": 200 },
+        "avatarUrl": { "type": "string", "maxLength": 1000 },
+        "approved": { "type": "boolean" },
+        "suspended": { "type": "boolean" },
+        "loginMethod": { "type": "string", "enum": ["email", "google"], "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "email", "role", "isMasterAdmin", "approved", "suspended", "createdAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Warehouse inventory product item",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "qrCode": { "type": "string", "maxLength": 120 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "category": { "type": "string", "maxLength": 120 },
+        "unit": { "type": "string", "maxLength": 60 },
+        "costPrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "quantity": { "type": "number" },
+        "minQuantity": { "type": "number" },
+        "location": { "type": "string", "maxLength": 150 },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "category", "unit", "costPrice", "sellingPrice", "quantity", "minQuantity", "location", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Customer or recipient organization profile linked to commercial documents",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "recipientName": { "type": "string", "maxLength": 200 },
+        "customerType": {
+          "type": "string",
+          "enum": ["B2B_HORECA", "SUPERMARKET", "CORPORATE", "SCHOOL_HOSPITAL", "WHOLESALE_MARKET", "ONLINE_SUBSCRIPTION", "GENERAL"],
+          "maxLength": 40
+        },
+        "defaultShippingMethod": {
+          "type": "string",
+          "enum": ["แก่นกรีนส่งเอง", "ส่งเอง", "ขนส่งเอกชน", "ลูกค้ารับเอง"],
+          "maxLength": 60
+        },
+        "taxId": { "type": "string", "maxLength": 40 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 200 },
+        "address": { "type": "string", "maxLength": 600 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Supplier farm or vendor profile linked to commercial documents",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "contactName": { "type": "string", "maxLength": 200 },
+        "supplierType": { "type": "string", "enum": ["FARM_GAP", "ORGANIC_GROUP", "LOGISTICS", "WHOLESALE"], "maxLength": 40 },
+        "defaultShippingMethod": {
+          "type": "string",
+          "enum": ["แก่นกรีนส่งเอง", "ส่งเอง", "ขนส่งเอกชน", "ลูกค้ารับเอง"],
+          "maxLength": 60
+        },
+        "taxId": { "type": "string", "maxLength": 40 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 200 },
+        "shippingAddress": { "type": "string", "maxLength": 600 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "shippingAddress", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "CommercialDocument": {
+      "title": "CommercialDocument",
+      "description": "Commercial document (Quotation, Delivery Note, Billing Note, Receipt, Purchase Order)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "documentNo": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "type": { "type": "string", "enum": ["QUOTATION", "DELIVERY_NOTE", "BILLING_NOTE", "RECEIPT", "PURCHASE_ORDER"], "maxLength": 30 },
+        "partyType": { "type": "string", "enum": ["CUSTOMER", "SUPPLIER"], "maxLength": 20 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "recipientName": { "type": "string", "maxLength": 200 },
+        "customerAddress": { "type": "string", "maxLength": 600 },
+        "customerTaxId": { "type": "string", "maxLength": 40 },
+        "customerPhone": { "type": "string", "maxLength": 60 },
+        "shippingMethod": { "type": "string", "maxLength": 60 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "tax": { "type": "number" },
+        "discount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "deliveryStatus": { "type": "string", "enum": ["PREPARING", "IN_TRANSIT", "DELIVERED", "CANCELLED"], "maxLength": 20 },
+        "trackingNo": { "type": "string", "maxLength": 120 },
+        "deliveryCompany": { "type": "string", "maxLength": 200 },
+        "deliveredAt": { "type": "string", "maxLength": 80 },
+        "deliveredBy": { "type": "string", "maxLength": 200 },
+        "deliveryRecipientSigned": { "type": "string", "maxLength": 200 },
+        "deliveryNoteConfirm": { "type": "string", "maxLength": 500 },
+        "poReferenceNo": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "issuedBy": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "issuedAt": { "type": "string", "format": "date-time" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "documentNo", "type", "customerName", "items", "subtotal", "tax", "discount", "totalAmount", "deliveryStatus", "issuedBy", "issuedAt", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Stock movement audit entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productCode": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "type": { "type": "string", "enum": ["IN", "OUT", "ADJUST", "SALE", "RETURN"], "maxLength": 20 },
+        "quantity": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "refDocumentNo": { "type": "string", "maxLength": 100 },
+        "note": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "productId", "productCode", "productName", "type", "quantity", "balanceAfter", "createdBy", "ownerUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminGrant" },
+      "description": "Delegated admin access grants managed exclusively by Master Admin (auzza38@gmail.com)."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Registered workspace users, approval statuses, and allowed menu permissions."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Warehouse inventory products synchronized across all authorized devices."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customer and recipient profiles synchronized across authorized devices."
+    },
+    "/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Supplier profiles synchronized across authorized devices."
+    },
+    "/documents/{documentId}": {
+      "schema": { "$ref": "#/entities/CommercialDocument" },
+      "description": "Commercial documents and delivery confirmation tracking records."
+    },
+    "/movements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Immutable inventory stock movement ledger."
+    }
+  }
+}

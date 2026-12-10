@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { User, BackupRecord, AppTabId, MASTER_ADMIN_EMAIL } from '../types';
 import { ALL_TABS, DEFAULT_MEMBER_TABS } from '../mockData';
+import { googleSignIn } from '../firebaseAuth';
+import { upsertSignedInUserToFirestore } from '../firestoreSync';
 import {
   Users,
   Database,
@@ -12,7 +14,10 @@ import {
   HardDrive,
   X,
   ShieldCheck,
-  SlidersHorizontal
+  SlidersHorizontal,
+  RefreshCw,
+  UserPlus,
+  Cloud
 } from 'lucide-react';
 
 interface AdminBackofficeProps {
@@ -22,6 +27,11 @@ interface AdminBackofficeProps {
   onAddUser?: (user: Omit<User, 'id' | 'createdAt'>) => void;
   onDeleteUser?: (userId: string) => void;
   onUpdateUserPermissions?: (userId: string, allowedTabs: AppTabId[]) => void;
+  onRefreshUsers?: () => Promise<void> | void;
+  isRefreshingUsers?: boolean;
+  onSyncToFirestore?: () => Promise<void>;
+  isSyncingFirestore?: boolean;
+  firebaseAuthEmail?: string | null;
   currentUser: User;
   logs: { id: string; action: string; user: string; details: string; timestamp: string }[];
   onTriggerBackup: () => void;
@@ -46,6 +56,11 @@ export const AdminBackoffice: React.FC<AdminBackofficeProps> = ({
   onAddUser,
   onDeleteUser,
   onUpdateUserPermissions,
+  onRefreshUsers,
+  isRefreshingUsers = false,
+  onSyncToFirestore,
+  isSyncingFirestore = false,
+  firebaseAuthEmail = null,
   currentUser,
   logs = [],
   onTriggerBackup,
@@ -53,6 +68,9 @@ export const AdminBackoffice: React.FC<AdminBackofficeProps> = ({
 }) => {
   const safeUsers = users || [];
   const safeLogs = logs || [];
+  const pendingUsers = safeUsers.filter(
+    u => !u.approved && !u.suspended && u.email.toLowerCase() !== MASTER_ADMIN_EMAIL
+  );
   const [activeSubTab, setActiveSubTab] = useState<'users' | 'backup' | 'logs'>('users');
   const [backupsList, setBackupsList] = useState<BackupRecord[]>([]);
 
@@ -135,12 +153,65 @@ export const AdminBackoffice: React.FC<AdminBackofficeProps> = ({
             <span className="font-mono font-bold text-[#5A8F3E]">{MASTER_ADMIN_EMAIL}</span>
           </span>
         </div>
-        <span className="text-[11px] text-[#8B5E34]">
-          {isCurrentMasterAdmin
-            ? 'คุณกำลังใช้งานในสิทธิ์ Master Admin (อนุมัติ ระงับ ลบ และกำหนดสิทธิ์เมนูได้ทุกบัญชี)'
-            : 'บัญชี Admin รองสามารถจัดการสมาชิกได้ ยกเว้นบัญชี Master Admin'}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {firebaseAuthEmail ? (
+            <>
+              <span className="text-[11px] text-[#5A8F3E] font-medium flex items-center gap-1">
+                <Cloud className="w-3.5 h-3.5" />
+                <span>ซิงค์ฐานข้อมูลกลาง Firestore แล้ว ({firebaseAuthEmail})</span>
+              </span>
+              {isCurrentMasterAdmin && onSyncToFirestore && (
+                <button
+                  type="button"
+                  disabled={isSyncingFirestore}
+                  onClick={() => onSyncToFirestore()}
+                  className="px-2.5 py-1 bg-white hover:bg-[#EFECE2] border border-[#5A8F3E] text-[#263E1A] rounded-lg text-[11px] font-semibold transition-colors disabled:opacity-60"
+                >
+                  {isSyncingFirestore ? 'กำลังซิงค์...' : 'ซิงค์ข้อมูลปัจจุบันขึ้น Firestore'}
+                </button>
+              )}
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const { user } = await googleSignIn();
+                  await upsertSignedInUserToFirestore(user);
+                  if (onRefreshUsers) await onRefreshUsers();
+                } catch {
+                  // Ignore cancelled popup
+                }
+              }}
+              className="px-3 py-1 bg-[#5A8F3E] hover:bg-[#436E2C] text-white rounded-lg text-[11px] font-semibold transition-colors flex items-center gap-1.5"
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              <span>ยืนยันสิทธิ์ Google เพื่อซิงค์ฐานข้อมูลกลาง Firestore</span>
+            </button>
+          )}
+        </div>
       </div>
+
+      {/* Pending User Approvals Alert */}
+      {pendingUsers.length > 0 && (
+        <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-[#92400E]">
+            <UserPlus className="w-4 h-4 shrink-0" />
+            <span>
+              มีผู้ใช้งานใหม่ลงทะเบียนรออนุมัติ{' '}
+              <span className="font-bold underline">{pendingUsers.length} บัญชี</span>:{' '}
+              {pendingUsers.map(u => u.email).join(', ')}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('users')}
+            className="px-3 py-1 bg-[#92400E] text-white rounded-lg font-semibold shrink-0 self-start sm:self-auto"
+          >
+            ตรวจสอบและอนุมัติ
+          </button>
+        </div>
+      )}
 
       {/* Sub-navigation & Quick Add */}
       <div className="bg-white p-4 rounded-2xl border border-[#E6E2D6] flex flex-col sm:flex-row items-center justify-between gap-3">
@@ -155,6 +226,11 @@ export const AdminBackoffice: React.FC<AdminBackofficeProps> = ({
           >
             <Users className="w-3.5 h-3.5" />
             <span>จัดการสิทธิ์ Gmail ({users.length})</span>
+            {pendingUsers.length > 0 && (
+              <span className="px-1.5 py-0.5 bg-[#D97706] text-white text-[10px] font-bold rounded-full tabular-nums">
+                {pendingUsers.length}
+              </span>
+            )}
           </button>
 
           <button
@@ -183,12 +259,25 @@ export const AdminBackoffice: React.FC<AdminBackofficeProps> = ({
         </div>
 
         {activeSubTab === 'users' && (
-          <button
-            onClick={() => setShowAddUserModal(true)}
-            className="px-4 py-2 bg-[#5A8F3E] hover:bg-[#436E2C] text-white font-medium rounded-xl text-xs transition-colors whitespace-nowrap shrink-0"
-          >
-            + เพิ่มบัญชี Gmail ใหม่
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onRefreshUsers && (
+              <button
+                type="button"
+                onClick={() => onRefreshUsers()}
+                disabled={isRefreshingUsers}
+                className="px-3 py-2 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#263E1A] border border-[#E6E2D6] font-medium rounded-xl text-xs transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-[#5A8F3E] ${isRefreshingUsers ? 'animate-spin' : ''}`} />
+                <span>{isRefreshingUsers ? 'กำลังโหลด...' : 'รีเฟรชรายชื่อ'}</span>
+              </button>
+            )}
+            <button
+              onClick={() => setShowAddUserModal(true)}
+              className="px-4 py-2 bg-[#5A8F3E] hover:bg-[#436E2C] text-white font-medium rounded-xl text-xs transition-colors whitespace-nowrap shrink-0"
+            >
+              + เพิ่มบัญชี Gmail ใหม่
+            </button>
+          </div>
         )}
       </div>
 

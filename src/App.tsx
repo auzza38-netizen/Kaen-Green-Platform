@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import {
   Product,
   DocumentInfo,
@@ -24,7 +25,31 @@ import { ScannerModal } from './components/ScannerModal';
 import { LoginModal } from './components/LoginModal';
 import { LoginScreen } from './components/LoginScreen';
 import { KaenGreenLogo } from './components/KaenGreenLogo';
-import { logoutFirebase } from './firebaseAuth';
+import { auth, getAccessToken, isFirestoreConfigured, logoutFirebase } from './firebaseAuth';
+import {
+  adminCreateUserInFirestore,
+  adminDeleteUserFromFirestore,
+  adminUpdateUserInFirestore,
+  deleteCustomerFromFirestore,
+  deleteProductFromFirestore,
+  deleteSupplierFromFirestore,
+  fetchUsersListOnce,
+  pushWorkspaceSnapshotToFirestore,
+  saveCustomerToFirestore,
+  saveDocumentToFirestore,
+  saveMovementToFirestore,
+  saveProductToFirestore,
+  saveSupplierToFirestore,
+  subscribeCustomersFromFirestore,
+  subscribeDocumentsFromFirestore,
+  subscribeMovementsFromFirestore,
+  subscribeOwnUserProfile,
+  subscribeProductsFromFirestore,
+  subscribeSuppliersFromFirestore,
+  subscribeUsersForAdmin,
+  updateDeliveryStatusInFirestore,
+  upsertSignedInUserToFirestore
+} from './firestoreSync';
 import {
   INITIAL_PRODUCTS,
   INITIAL_USERS,
@@ -57,8 +82,16 @@ export const App: React.FC = () => {
   const [isFrame16x9, setIsFrame16x9] = useState<boolean>(true);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(!auth);
+  const [isSyncingFirestore, setIsSyncingFirestore] = useState<boolean>(false);
+  const [fatalError, setFatalError] = useState<Error | null>(null);
 
-  // Application State initialized with mockData, synced with backend REST API
+  if (fatalError) {
+    throw fatalError;
+  }
+
+  // Application State synchronized with central Firestore + Express API fallback
   const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
   const [documents, setDocuments] = useState<DocumentInfo[]>(INITIAL_DOCUMENTS);
   const [movements, setMovements] = useState<StockMovement[]>(INITIAL_MOVEMENTS);
@@ -78,6 +111,15 @@ export const App: React.FC = () => {
 
   // Camera Scanner Modal State
   const [scannerOpen, setScannerOpen] = useState(false);
+
+  const restoredUidRef = useRef<string | null>(null);
+  const firestoreHydratedRef = useRef({
+    products: false,
+    customers: false,
+    suppliers: false,
+    documents: false,
+    movements: false
+  });
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -102,23 +144,262 @@ export const App: React.FC = () => {
     }
   }, [currentUser, isAuthenticated, activeTab]);
 
-  // Fetch initial data from Express backend server
+  const [isRefreshingUsers, setIsRefreshingUsers] = useState(false);
+
+  // Track Firebase Auth session readiness & auto-restore approved sessions across reloads
+  useEffect(() => {
+    if (!auth) {
+      setAuthReady(true);
+      return;
+    }
+    const unsub = onAuthStateChanged(auth, async fbUser => {
+      setFirebaseUser(fbUser);
+      setAuthReady(true);
+
+      if (!fbUser || !fbUser.email) {
+        restoredUidRef.current = null;
+        return;
+      }
+
+      if (restoredUidRef.current === fbUser.uid) return;
+      restoredUidRef.current = fbUser.uid;
+
+      try {
+        const fsUser = await upsertSignedInUserToFirestore(fbUser);
+        if (fsUser) {
+          setUsers(prev => {
+            const exists = prev.some(
+              u => u.id === fsUser.id || u.email.toLowerCase() === fsUser.email.toLowerCase()
+            );
+            return exists
+              ? prev.map(u =>
+                  u.id === fsUser.id || u.email.toLowerCase() === fsUser.email.toLowerCase()
+                    ? fsUser
+                    : u
+                )
+              : [...prev, fsUser];
+          });
+
+          if ((fsUser.approved && !fsUser.suspended) || fsUser.email.toLowerCase() === MASTER_ADMIN_EMAIL) {
+            setCurrentUser(fsUser);
+            const token = getAccessToken();
+            if (token) setGoogleAccessToken(token);
+            setIsAuthenticated(true);
+          }
+        }
+      } catch (err) {
+        console.error('Failed to sync signed-in user to Firestore:', err);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Real-time Firestore subscriptions (gated strictly on Firebase Auth readiness & verification)
+  const firebaseUid = firebaseUser?.uid || null;
+  const firebaseEmail = firebaseUser?.email?.toLowerCase() || '';
+  const isFirebaseAdminSession =
+    Boolean(firebaseUid) &&
+    (firebaseEmail === MASTER_ADMIN_EMAIL.toLowerCase() ||
+      (currentUser.role === 'admin' && currentUser.email.toLowerCase() === firebaseEmail));
+  const isFirebaseApprovedSession =
+    Boolean(firebaseUid) &&
+    (isFirebaseAdminSession || (isAuthenticated && currentUser.approved && !currentUser.suspended));
+
+  useEffect(() => {
+    if (!authReady || !firebaseUid || !isFirestoreConfigured()) return;
+
+    if (isFirebaseAdminSession) {
+      return subscribeUsersForAdmin(
+        fsUsers => {
+          setUsers(prev => {
+            const merged = [...fsUsers];
+            for (const base of INITIAL_USERS) {
+              if (!merged.some(u => u.email.toLowerCase() === base.email.toLowerCase())) {
+                merged.unshift(base);
+              }
+            }
+            return merged.length > 0 ? merged : prev;
+          });
+          setCurrentUser(prev => {
+            const matched = fsUsers.find(
+              u => u.email.toLowerCase() === prev.email.toLowerCase()
+            );
+            return matched || prev;
+          });
+        },
+        err => setFatalError(err)
+      );
+    }
+
+    return subscribeOwnUserProfile(
+      firebaseUid,
+      ownUser => {
+        if (!ownUser) return;
+        setUsers(prev => {
+          const exists = prev.some(
+            u => u.id === ownUser.id || u.email.toLowerCase() === ownUser.email.toLowerCase()
+          );
+          return exists
+            ? prev.map(u =>
+                u.id === ownUser.id || u.email.toLowerCase() === ownUser.email.toLowerCase()
+                  ? ownUser
+                  : u
+              )
+            : [...prev, ownUser];
+        });
+        setCurrentUser(ownUser);
+        if (ownUser.suspended || !ownUser.approved) {
+          setIsAuthenticated(false);
+        }
+      },
+      err => setFatalError(err)
+    );
+  }, [authReady, firebaseUid, isFirebaseAdminSession]);
+
+  useEffect(() => {
+    if (!authReady || !firebaseUid || !isFirebaseApprovedSession || !isFirestoreConfigured()) {
+      return;
+    }
+
+    const unsubs = [
+      subscribeProductsFromFirestore(
+        items => {
+          if (items.length > 0) {
+            firestoreHydratedRef.current.products = true;
+            setProducts(items);
+          } else if (firestoreHydratedRef.current.products) {
+            setProducts([]);
+          }
+        },
+        err => setFatalError(err)
+      ),
+      subscribeCustomersFromFirestore(
+        items => {
+          if (items.length > 0) {
+            firestoreHydratedRef.current.customers = true;
+            setCustomers(items);
+          } else if (firestoreHydratedRef.current.customers) {
+            setCustomers([]);
+          }
+        },
+        err => setFatalError(err)
+      ),
+      subscribeSuppliersFromFirestore(
+        items => {
+          if (items.length > 0) {
+            firestoreHydratedRef.current.suppliers = true;
+            setSuppliers(items);
+          } else if (firestoreHydratedRef.current.suppliers) {
+            setSuppliers([]);
+          }
+        },
+        err => setFatalError(err)
+      ),
+      subscribeDocumentsFromFirestore(
+        items => {
+          if (items.length > 0) {
+            firestoreHydratedRef.current.documents = true;
+            setDocuments(items);
+          } else if (firestoreHydratedRef.current.documents) {
+            setDocuments([]);
+          }
+        },
+        err => setFatalError(err)
+      ),
+      subscribeMovementsFromFirestore(
+        items => {
+          if (items.length > 0) {
+            firestoreHydratedRef.current.movements = true;
+            setMovements(items);
+          } else if (firestoreHydratedRef.current.movements) {
+            setMovements([]);
+          }
+        },
+        err => setFatalError(err)
+      )
+    ];
+
+    return () => {
+      unsubs.forEach(u => u());
+    };
+  }, [authReady, firebaseUid, isFirebaseApprovedSession]);
+
+  // Fetch initial local Express data (if Express server is running on same host)
   const fetchServerData = async () => {
     try {
       const res = await fetch('/api/data');
-      if (res.ok) {
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
         const data = await res.json();
-        if (Array.isArray(data.products)) setProducts(data.products);
-        if (Array.isArray(data.documents)) setDocuments(data.documents);
-        if (Array.isArray(data.movements)) setMovements(data.movements);
-        if (Array.isArray(data.users) && data.users.length > 0) setUsers(data.users);
-        if (Array.isArray(data.customers)) setCustomers(data.customers);
-        if (Array.isArray(data.suppliers)) setSuppliers(data.suppliers);
+        if (!firestoreHydratedRef.current.products && Array.isArray(data.products) && data.products.length > 0) {
+          setProducts(prev => (prev.length > 0 ? prev : data.products));
+        }
+        if (!firestoreHydratedRef.current.documents && Array.isArray(data.documents) && data.documents.length > 0) {
+          setDocuments(prev => (prev.length > 0 ? prev : data.documents));
+        }
+        if (!firestoreHydratedRef.current.movements && Array.isArray(data.movements) && data.movements.length > 0) {
+          setMovements(prev => (prev.length > 0 ? prev : data.movements));
+        }
+        if (!firebaseUid && Array.isArray(data.users) && data.users.length > 0) {
+          setUsers(data.users);
+        }
+        if (!firestoreHydratedRef.current.customers && Array.isArray(data.customers) && data.customers.length > 0) {
+          setCustomers(prev => (prev.length > 0 ? prev : data.customers));
+        }
+        if (!firestoreHydratedRef.current.suppliers && Array.isArray(data.suppliers) && data.suppliers.length > 0) {
+          setSuppliers(prev => (prev.length > 0 ? prev : data.suppliers));
+        }
         if (Array.isArray(data.notifications)) setNotifications(data.notifications);
         if (Array.isArray(data.logs)) setLogs(data.logs);
       }
-    } catch (e) {
-      // Fallback silently
+    } catch {
+      // Fallback silently when deployed on static hosting without Express
+    }
+  };
+
+  // Manual / background user list refresh (prefers Firestore when authenticated, falls back to Express)
+  const refreshUsersFromServer = async () => {
+    setIsRefreshingUsers(true);
+    try {
+      if (firebaseUid && isFirebaseAdminSession && isFirestoreConfigured()) {
+        const fsUsers = await fetchUsersListOnce();
+        if (fsUsers.length > 0) {
+          setUsers(prev => {
+            const merged = [...fsUsers];
+            for (const base of INITIAL_USERS) {
+              if (!merged.some(u => u.email.toLowerCase() === base.email.toLowerCase())) {
+                merged.unshift(base);
+              }
+            }
+            return merged.length > 0 ? merged : prev;
+          });
+          setCurrentUser(prev => {
+            const matched = fsUsers.find(
+              u => u.email.toLowerCase() === prev.email.toLowerCase()
+            );
+            return matched || prev;
+          });
+        }
+      }
+
+      const res = await fetch('/api/users', { cache: 'no-store' });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json') && !firebaseUid) {
+        const data = await res.json();
+        if (Array.isArray(data.users) && data.users.length > 0) {
+          setUsers(data.users);
+          setCurrentUser(prev => {
+            const matched = data.users.find(
+              (u: User) => u.email.toLowerCase() === prev.email.toLowerCase()
+            );
+            return matched || prev;
+          });
+        }
+      }
+    } catch {
+      // Ignore network errors
+    } finally {
+      setIsRefreshingUsers(false);
     }
   };
 
@@ -126,42 +407,102 @@ export const App: React.FC = () => {
     fetchServerData();
   }, []);
 
-  // Register a new Gmail user (Master Admin auzza38@gmail.com auto-approved, others wait for Master Admin approval)
-  const handleRegisterGmailUser = (email: string, name: string, avatarUrl?: string): User => {
+  // Poll /api/users only when Firestore listener isn't active yet
+  useEffect(() => {
+    if (firebaseUid && isFirebaseAdminSession) return;
+    const interval = setInterval(() => {
+      refreshUsersFromServer();
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [firebaseUid, isFirebaseAdminSession]);
+
+  // Instant cross-tab sync within the same browser origin
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel('kaen_green_users_sync');
+    channel.onmessage = event => {
+      if (event.data?.type === 'USERS_UPDATED') {
+        refreshUsersFromServer();
+      }
+    };
+    return () => channel.close();
+  }, []);
+
+  // Register a new Gmail user (persisted to Firestore when Google Sign-In active + Express fallback)
+  const handleRegisterGmailUser = async (
+    email: string,
+    name: string,
+    avatarUrl?: string,
+    overrideUser?: User
+  ): Promise<{ user: User; syncedToServer: boolean }> => {
     const normalized = email.trim().toLowerCase();
     const isMaster = normalized === MASTER_ADMIN_EMAIL;
     const existing = users.find(u => u.email.toLowerCase() === normalized);
-    if (existing) return existing;
 
-    const newUser: User = {
-      id: `usr-${Date.now()}`,
-      name: name || normalized.split('@')[0],
-      email: normalized,
-      role: isMaster ? 'admin' : 'member',
-      isMasterAdmin: isMaster,
-      allowedTabs: isMaster ? ALL_TABS : DEFAULT_MEMBER_TABS,
-      department: isMaster ? 'Master Admin KAEN GREEN' : 'สมาชิกใหม่ (รออนุมัติ)',
-      avatarUrl:
-        avatarUrl ||
-        'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-      approved: isMaster,
-      suspended: false,
-      createdAt: new Date().toISOString(),
-      loginMethod: 'google'
-    };
+    const targetUser: User =
+      overrideUser ||
+      existing || {
+        id: `usr-${Date.now()}`,
+        name: name || normalized.split('@')[0],
+        email: normalized,
+        role: isMaster ? 'admin' : 'member',
+        isMasterAdmin: isMaster,
+        allowedTabs: isMaster ? ALL_TABS : DEFAULT_MEMBER_TABS,
+        department: isMaster ? 'Master Admin KAEN GREEN' : 'สมาชิกใหม่ (รออนุมัติ)',
+        avatarUrl:
+          avatarUrl ||
+          'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
+        approved: isMaster,
+        suspended: false,
+        createdAt: new Date().toISOString(),
+        loginMethod: 'google'
+      };
 
-    setUsers(prev => [...prev, newUser]);
+    setUsers(prev => {
+      const idx = prev.findIndex(
+        u => u.id === targetUser.id || u.email.toLowerCase() === normalized
+      );
+      if (idx >= 0) {
+        return prev.map((u, i) => (i === idx ? targetUser : u));
+      }
+      return [...prev, targetUser];
+    });
 
-    fetch('/api/users', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user: newUser, operatorName: normalized })
-    }).catch(() => {});
+    // If overrideUser came from Firestore Google Sign-In, central sync already succeeded
+    let syncedToServer = Boolean(overrideUser);
 
-    return newUser;
+    try {
+      const res = await fetch('/api/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user: targetUser, operatorName: normalized })
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        if (!firebaseUid && Array.isArray(data.users) && data.users.length > 0) {
+          setUsers(data.users);
+        }
+        if (data.success) syncedToServer = true;
+        if (typeof BroadcastChannel !== 'undefined') {
+          const channel = new BroadcastChannel('kaen_green_users_sync');
+          channel.postMessage({ type: 'USERS_UPDATED' });
+          channel.close();
+        }
+      }
+    } catch {
+      // Static deploy without Express relies on Firestore
+    }
+
+    return { user: targetUser, syncedToServer };
   };
 
   const handleAuthenticated = (user: User, token: string | null = null) => {
+    if (auth?.currentUser) {
+      setFirebaseUser(auth.currentUser);
+      setAuthReady(true);
+      restoredUidRef.current = auth.currentUser.uid;
+    }
     setCurrentUser(user);
     if (token !== undefined) setGoogleAccessToken(token);
     setIsAuthenticated(true);
@@ -171,10 +512,31 @@ export const App: React.FC = () => {
   };
 
   const handleSignOut = async () => {
+    restoredUidRef.current = null;
     await logoutFirebase();
+    setFirebaseUser(null);
     setGoogleAccessToken(null);
     setIsAuthenticated(false);
     showToast('ออกจากระบบเรียบร้อยแล้ว');
+  };
+
+  const handleSyncToFirestore = async () => {
+    setIsSyncingFirestore(true);
+    try {
+      const { syncedCount } = await pushWorkspaceSnapshotToFirestore({
+        products,
+        customers,
+        suppliers,
+        documents,
+        movements,
+        users
+      });
+      showToast(`ซิงค์ข้อมูลขึ้นฐานข้อมูลกลาง Firestore สำเร็จ (${syncedCount} รายการ)`);
+    } catch (err: any) {
+      showToast(err?.message || 'ไม่สามารถซิงค์ขึ้น Firestore ได้');
+    } finally {
+      setIsSyncingFirestore(false);
+    }
   };
 
   // Handlers for Products
@@ -225,24 +587,28 @@ export const App: React.FC = () => {
     };
     setMovements(prev => [movement, ...prev]);
 
+    saveProductToFirestore(savedProd).catch(err => setFatalError(err));
+    saveMovementToFirestore(movement).catch(err => setFatalError(err));
+
     try {
       await fetch('/api/products', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ product: savedProd, operatorName: currentUser.name })
       });
-    } catch (e) {
-      console.error(e);
+    } catch {
+      // Ignore Express fallback errors on static hosts
     }
   };
 
   const handleDeleteProduct = async (id: string) => {
     const next = products.filter(p => p.id !== id);
     setProducts(next);
+    deleteProductFromFirestore(id).catch(err => setFatalError(err));
     try {
       await fetch(`/api/products/${id}`, { method: 'DELETE' });
-    } catch (e) {
-      console.error(e);
+    } catch {
+      // Ignore Express fallback errors
     }
   };
 
@@ -252,19 +618,21 @@ export const App: React.FC = () => {
     const nextDocs = [fullDoc, ...documents];
     setDocuments(nextDocs);
 
+    saveDocumentToFirestore(fullDoc).catch(err => setFatalError(err));
+
     const shouldDeductStock =
       (fullDoc.type === 'DELIVERY_NOTE' || fullDoc.type === 'RECEIPT') &&
       fullDoc.partyType !== 'SUPPLIER';
 
     if (shouldDeductStock) {
       let nextProds = [...products];
-      (fullDoc.items || []).forEach(item => {
+      (fullDoc.items || []).forEach((item, idx) => {
         nextProds = nextProds.map(p => {
           if (p.code === item.productCode) {
             const newQty = Math.max(0, p.quantity - item.quantity);
 
             const m: StockMovement = {
-              id: `mov-${Date.now()}-${Math.random()}`,
+              id: `mov-${Date.now()}-${idx}`,
               productId: p.id,
               productCode: p.code,
               productName: p.name,
@@ -277,7 +645,11 @@ export const App: React.FC = () => {
             };
             setMovements(prev => [m, ...prev]);
 
-            return { ...p, quantity: newQty };
+            const updatedProd = { ...p, quantity: newQty, updatedAt: new Date().toISOString() };
+            saveProductToFirestore(updatedProd).catch(err => setFatalError(err));
+            saveMovementToFirestore(m).catch(err => setFatalError(err));
+
+            return updatedProd;
           }
           return p;
         });
@@ -291,8 +663,8 @@ export const App: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ document: fullDoc, operatorName: currentUser.name })
       });
-    } catch (e) {
-      console.error(e);
+    } catch {
+      // Ignore Express fallback errors
     }
   };
 
@@ -345,6 +717,16 @@ export const App: React.FC = () => {
       showToast(`อัปเดตสถานะจัดส่ง ${updatedDoc?.documentNo || ''} เรียบร้อย`);
     }
 
+    updateDeliveryStatusInFirestore(docId, {
+      deliveryStatus: status,
+      trackingNo: trackingNo || updatedDoc?.trackingNo,
+      deliveryCompany: company || updatedDoc?.deliveryCompany,
+      deliveredAt: deliveredAtVal,
+      deliveredBy: deliveredByVal,
+      deliveryRecipientSigned: confirmExtra?.deliveryRecipientSigned,
+      deliveryNoteConfirm: confirmExtra?.deliveryNoteConfirm
+    }).catch(err => setFatalError(err));
+
     try {
       await fetch('/api/documents/status', {
         method: 'POST',
@@ -360,21 +742,39 @@ export const App: React.FC = () => {
           operatorName: currentUser.name
         })
       });
-    } catch (e) {
+    } catch {
       // ignore
     }
   };
 
   // Master Admin User & Permission Handlers
   const handleApproveUser = (userId: string, approved: boolean, role?: 'admin' | 'member') => {
+    const target = users.find(u => u.id === userId) as (User & { uid?: string }) | undefined;
+    if (!target || target.email.toLowerCase() === MASTER_ADMIN_EMAIL) return;
+
+    const nextRole = role || target.role;
+    const nextTabs = role === 'admin' ? ALL_TABS : target.allowedTabs || DEFAULT_MEMBER_TABS;
+
     setUsers(prev =>
       prev.map(u => {
-        if (u.id !== userId || u.email.toLowerCase() === MASTER_ADMIN_EMAIL) return u;
-        const nextRole = role || u.role;
-        const nextTabs = role === 'admin' ? ALL_TABS : u.allowedTabs || DEFAULT_MEMBER_TABS;
+        if (u.id !== userId) return u;
         return { ...u, approved, role: nextRole, allowedTabs: nextTabs };
       })
     );
+
+    adminUpdateUserInFirestore(
+      userId,
+      {
+        email: target.email,
+        uid: target.uid,
+        approved,
+        role: nextRole,
+        allowedTabs: nextTabs,
+        suspended: target.suspended
+      },
+      { isMasterActor: currentUser.isMasterAdmin || currentUser.email.toLowerCase() === MASTER_ADMIN_EMAIL }
+    ).catch(err => setFatalError(err));
+
     fetch('/api/users/approve', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -383,15 +783,21 @@ export const App: React.FC = () => {
   };
 
   const handleUpdateUserPermissions = (userId: string, allowedTabs: AppTabId[]) => {
+    const target = users.find(u => u.id === userId) as (User & { uid?: string }) | undefined;
+    if (!target || target.email.toLowerCase() === MASTER_ADMIN_EMAIL) return;
+
     setUsers(prev =>
       prev.map(u => {
-        if (u.id !== userId || u.email.toLowerCase() === MASTER_ADMIN_EMAIL) return u;
+        if (u.id !== userId) return u;
         return { ...u, allowedTabs };
       })
     );
     if (currentUser.id === userId) {
       setCurrentUser(prev => ({ ...prev, allowedTabs }));
     }
+
+    adminUpdateUserInFirestore(userId, { allowedTabs }).catch(err => setFatalError(err));
+
     fetch('/api/users/approve', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -400,28 +806,48 @@ export const App: React.FC = () => {
     showToast('บันทึกสิทธิ์การใช้งานเมนูเรียบร้อย');
   };
 
-  const handleAddUser = (userData: Omit<User, 'id' | 'createdAt'>) => {
-    const newUser: User = {
+  const handleAddUser = async (userData: Omit<User, 'id' | 'createdAt'>) => {
+    const tempUser: User = {
       ...userData,
       email: userData.email.trim().toLowerCase(),
       id: `user-${Date.now()}`,
       createdAt: new Date().toISOString()
     };
-    setUsers(prev => [...prev, newUser]);
+
+    const createdUser = await adminCreateUserInFirestore(tempUser).catch(err => {
+      setFatalError(err);
+      return tempUser;
+    });
+
+    setUsers(prev => [...prev.filter(u => u.email.toLowerCase() !== createdUser.email), createdUser]);
     fetch('/api/users', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user: newUser, operatorName: currentUser.email })
+      body: JSON.stringify({ user: createdUser, operatorName: currentUser.email })
     }).catch(() => {});
-    showToast(`เพิ่มบัญชี Gmail "${newUser.email}" เข้าระบบเรียบร้อย`);
+    showToast(`เพิ่มบัญชี Gmail "${createdUser.email}" เข้าระบบเรียบร้อย`);
   };
 
   const handleToggleSuspendUser = (userId: string, suspended: boolean) => {
+    const target = users.find(u => u.id === userId) as (User & { uid?: string }) | undefined;
+    if (!target || target.email.toLowerCase() === MASTER_ADMIN_EMAIL) return;
+
     setUsers(prev =>
-      prev.map(u =>
-        u.id === userId && u.email.toLowerCase() !== MASTER_ADMIN_EMAIL ? { ...u, suspended } : u
-      )
+      prev.map(u => (u.id === userId ? { ...u, suspended } : u))
     );
+
+    adminUpdateUserInFirestore(
+      userId,
+      {
+        email: target.email,
+        uid: target.uid,
+        role: target.role,
+        approved: target.approved,
+        suspended
+      },
+      { isMasterActor: currentUser.isMasterAdmin || currentUser.email.toLowerCase() === MASTER_ADMIN_EMAIL }
+    ).catch(err => setFatalError(err));
+
     fetch('/api/users/approve', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -430,9 +856,16 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteUser = (userId: string) => {
-    const target = users.find(u => u.id === userId);
+    const target = users.find(u => u.id === userId) as (User & { uid?: string }) | undefined;
     if (target && target.email.toLowerCase() === MASTER_ADMIN_EMAIL) return;
+
     setUsers(prev => prev.filter(u => u.id !== userId));
+    adminDeleteUserFromFirestore(
+      userId,
+      target?.uid,
+      currentUser.isMasterAdmin || currentUser.email.toLowerCase() === MASTER_ADMIN_EMAIL
+    ).catch(err => setFatalError(err));
+
     fetch(`/api/users/${userId}`, { method: 'DELETE' }).catch(() => {});
   };
 
@@ -457,6 +890,7 @@ export const App: React.FC = () => {
       createdAt: new Date().toISOString()
     };
     setCustomers(prev => [newCust, ...prev]);
+    saveCustomerToFirestore(newCust).catch(err => setFatalError(err));
     fetch('/api/customers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -467,13 +901,15 @@ export const App: React.FC = () => {
   };
 
   const handleUpdateCustomer = (id: string, custData: Partial<Customer>) => {
-    setCustomers(prev => prev.map(c => (c.id === id ? ({ ...c, ...custData } as Customer) : c)));
     const existing = customers.find(c => c.id === id);
-    if (existing) {
+    const updated = existing ? ({ ...existing, ...custData } as Customer) : null;
+    setCustomers(prev => prev.map(c => (c.id === id && updated ? updated : c)));
+    if (updated) {
+      saveCustomerToFirestore(updated).catch(err => setFatalError(err));
       fetch('/api/customers', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ customer: { ...existing, ...custData }, operatorName: currentUser.name })
+        body: JSON.stringify({ customer: updated, operatorName: currentUser.name })
       }).catch(() => {});
     }
     showToast('อัปเดตข้อมูลลูกค้า/ผู้รับสินค้าเรียบร้อย');
@@ -481,6 +917,7 @@ export const App: React.FC = () => {
 
   const handleDeleteCustomer = (id: string) => {
     setCustomers(prev => prev.filter(c => c.id !== id));
+    deleteCustomerFromFirestore(id).catch(err => setFatalError(err));
     fetch(`/api/customers/${id}`, { method: 'DELETE' }).catch(() => {});
     showToast('ลบข้อมูลลูกค้าเรียบร้อย');
   };
@@ -493,6 +930,7 @@ export const App: React.FC = () => {
       createdAt: new Date().toISOString()
     };
     setSuppliers(prev => [newSup, ...prev]);
+    saveSupplierToFirestore(newSup).catch(err => setFatalError(err));
     fetch('/api/suppliers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -503,13 +941,15 @@ export const App: React.FC = () => {
   };
 
   const handleUpdateSupplier = (id: string, supData: Partial<Supplier>) => {
-    setSuppliers(prev => prev.map(s => (s.id === id ? ({ ...s, ...supData } as Supplier) : s)));
     const existing = suppliers.find(s => s.id === id);
-    if (existing) {
+    const updated = existing ? ({ ...existing, ...supData } as Supplier) : null;
+    setSuppliers(prev => prev.map(s => (s.id === id && updated ? updated : s)));
+    if (updated) {
+      saveSupplierToFirestore(updated).catch(err => setFatalError(err));
       fetch('/api/suppliers', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ supplier: { ...existing, ...supData }, operatorName: currentUser.name })
+        body: JSON.stringify({ supplier: updated, operatorName: currentUser.name })
       }).catch(() => {});
     }
     showToast('อัปเดตข้อมูลผู้จัดส่งสินค้า (Supplier) เรียบร้อย');
@@ -517,6 +957,7 @@ export const App: React.FC = () => {
 
   const handleDeleteSupplier = (id: string) => {
     setSuppliers(prev => prev.filter(s => s.id !== id));
+    deleteSupplierFromFirestore(id).catch(err => setFatalError(err));
     fetch(`/api/suppliers/${id}`, { method: 'DELETE' }).catch(() => {});
     showToast('ลบข้อมูลผู้จัดส่งสินค้าเรียบร้อย');
   };
@@ -561,6 +1002,9 @@ export const App: React.FC = () => {
   const pendingDeliveryNotesCount = (documents || []).filter(
     d => d.type === 'DELIVERY_NOTE' && d.deliveryStatus !== 'DELIVERED' && d.deliveryStatus !== 'CANCELLED'
   ).length;
+  const pendingUsersCount = (users || []).filter(
+    u => !u.approved && !u.suspended && u.email.toLowerCase() !== MASTER_ADMIN_EMAIL
+  ).length;
 
   const sidebarGroups: {
     groupLabel: string;
@@ -591,7 +1035,12 @@ export const App: React.FC = () => {
       items: [
         { id: 'reports' as AppTabId, label: 'รายงานการขายและสต็อค', icon: BarChart3 },
         { id: 'workspace' as AppTabId, label: 'Google Sheets (auzza38)', icon: Sparkles },
-        { id: 'admin' as AppTabId, label: 'จัดการระบบและสิทธิ์ Gmail', icon: ShieldAlert }
+        {
+          id: 'admin' as AppTabId,
+          label: 'จัดการระบบและสิทธิ์ Gmail',
+          icon: ShieldAlert,
+          count: pendingUsersCount > 0 ? pendingUsersCount : undefined
+        }
       ].filter(item => canAccessTab(currentUser, item.id))
     }
   ].filter(group => group.items.length > 0);
@@ -851,6 +1300,11 @@ export const App: React.FC = () => {
                     onAddUser={handleAddUser}
                     onDeleteUser={handleDeleteUser}
                     onUpdateUserPermissions={handleUpdateUserPermissions}
+                    onRefreshUsers={refreshUsersFromServer}
+                    isRefreshingUsers={isRefreshingUsers}
+                    onSyncToFirestore={handleSyncToFirestore}
+                    isSyncingFirestore={isSyncingFirestore}
+                    firebaseAuthEmail={firebaseUser?.email || null}
                     currentUser={currentUser}
                     logs={logs}
                     onTriggerBackup={handleTriggerBackup}

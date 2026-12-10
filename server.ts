@@ -459,6 +459,11 @@ async function startServer() {
     res.json({ success: true, data: db });
   });
 
+  // Get latest users list (for live Master Admin sync & login check)
+  app.get('/api/users', (req, res) => {
+    res.json({ users: db.users });
+  });
+
   // Upsert / Register Gmail User
   app.post('/api/users', (req, res) => {
     const { user, operatorName } = req.body;
@@ -468,9 +473,10 @@ async function startServer() {
     const normalizedEmail = String(user.email).trim().toLowerCase();
     const isMaster = normalizedEmail === MASTER_ADMIN_EMAIL;
     const existingIdx = db.users.findIndex(u => u.email.toLowerCase() === normalizedEmail);
+    let savedUser;
 
     if (existingIdx >= 0) {
-      db.users[existingIdx] = {
+      savedUser = {
         ...db.users[existingIdx],
         ...user,
         email: normalizedEmail,
@@ -482,8 +488,9 @@ async function startServer() {
           ? ALL_TABS
           : user.allowedTabs || db.users[existingIdx].allowedTabs || DEFAULT_MEMBER_TABS
       };
+      db.users[existingIdx] = savedUser;
     } else {
-      db.users.push({
+      savedUser = {
         id: user.id || `usr-${Date.now()}`,
         name: user.name || normalizedEmail.split('@')[0],
         email: normalizedEmail,
@@ -498,8 +505,20 @@ async function startServer() {
         approved: isMaster ? true : Boolean(user.approved),
         suspended: false,
         createdAt: user.createdAt || new Date().toISOString(),
-        loginMethod: 'google'
-      });
+        loginMethod: 'google' as const
+      };
+      db.users.push(savedUser);
+
+      if (!savedUser.approved && !isMaster) {
+        db.notifications.unshift({
+          id: `n-${Date.now()}`,
+          title: 'มีผู้สมัครสมาชิกใหม่รออนุมัติ',
+          message: `${savedUser.name} (${savedUser.email}) ลงทะเบียนขอสิทธิ์เข้าใช้งานระบบ`,
+          type: 'info',
+          timestamp: new Date().toISOString(),
+          read: false
+        });
+      }
     }
 
     db.logs.unshift({
@@ -511,7 +530,7 @@ async function startServer() {
     });
 
     saveDB(db);
-    res.json({ success: true, data: db });
+    res.json({ success: true, user: savedUser, users: db.users, data: db });
   });
 
   // User Approval / Role / Permissions Management by Master Admin

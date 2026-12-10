@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { User, MASTER_ADMIN_EMAIL } from '../types';
 import { KaenGreenLogo } from './KaenGreenLogo';
 import { googleSignIn } from '../firebaseAuth';
+import { upsertSignedInUserToFirestore } from '../firestoreSync';
 import { Mail, LogIn, CheckCircle2, User as UserIcon, AlertCircle, X, ShieldCheck } from 'lucide-react';
 
 interface LoginModalProps {
@@ -10,7 +11,12 @@ interface LoginModalProps {
   users: User[];
   currentUser: User;
   onLogin: (user: User, accessToken?: string | null) => void;
-  onRegisterNewMember?: (email: string, name: string, avatarUrl?: string) => User | void;
+  onRegisterNewMember?: (
+    email: string,
+    name: string,
+    avatarUrl?: string,
+    overrideUser?: User
+  ) => Promise<{ user: User; syncedToServer: boolean }> | { user: User; syncedToServer: boolean } | void;
 }
 
 export const LoginModal: React.FC<LoginModalProps> = ({
@@ -52,10 +58,36 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     setSuccessMsg('');
     setIsGoogleLoading(true);
     try {
-      const { user, accessToken } = await googleSignIn();
-      const email = (user.email || '').toLowerCase();
+      const { user: fbUser, accessToken } = await googleSignIn();
+      const email = (fbUser.email || '').toLowerCase();
       if (!email) {
         setErrorMsg('ไม่พบอีเมลจากบัญชี Google ที่เลือก');
+        return;
+      }
+
+      const firestoreUser = await upsertSignedInUserToFirestore(fbUser);
+      if (firestoreUser) {
+        if (onRegisterNewMember) {
+          await onRegisterNewMember(
+            firestoreUser.email,
+            firestoreUser.name,
+            firestoreUser.avatarUrl,
+            firestoreUser
+          );
+        }
+        if (firestoreUser.suspended) {
+          setErrorMsg(`บัญชี ${email} ถูกระงับการใช้งานชั่วคราว`);
+          return;
+        }
+        if (!firestoreUser.approved && email !== MASTER_ADMIN_EMAIL.toLowerCase()) {
+          setSuccessMsg(`ลงทะเบียนบัญชี ${email} บนฐานข้อมูลกลาง Firestore สำเร็จ กรุณารอ Master Admin (${MASTER_ADMIN_EMAIL}) อนุมัติสิทธิ์`);
+          return;
+        }
+        setSuccessMsg(`สลับบัญชีเป็น ${firestoreUser.name} (${email}) สำเร็จ`);
+        setTimeout(() => {
+          onLogin(firestoreUser, accessToken);
+          onClose();
+        }, 350);
         return;
       }
 
@@ -81,17 +113,25 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         }
         setSuccessMsg(`สลับบัญชีเป็น ${matched.name} (${email}) สำเร็จ`);
         setTimeout(() => {
-          onLogin({ ...matched, avatarUrl: user.photoURL || matched.avatarUrl }, accessToken);
+          onLogin({ ...matched, avatarUrl: fbUser.photoURL || matched.avatarUrl }, accessToken);
           onClose();
         }, 350);
       } else if (onRegisterNewMember) {
-        onRegisterNewMember(email, user.displayName || email.split('@')[0], user.photoURL || undefined);
-        setSuccessMsg(`ลงทะเบียนบัญชี ${email} สำเร็จ กรุณารอ Master Admin (${MASTER_ADMIN_EMAIL}) อนุมัติสิทธิ์`);
+        const regResult = await onRegisterNewMember(
+          email,
+          fbUser.displayName || email.split('@')[0],
+          fbUser.photoURL || undefined
+        );
+        if (regResult && !regResult.syncedToServer) {
+          setErrorMsg(`ไม่สามารถบันทึกคำขอของ ${email} ลงเซิร์ฟเวอร์กลางได้ กรุณาให้ Master Admin เพิ่มบัญชีโดยตรง`);
+        } else {
+          setSuccessMsg(`ลงทะเบียนบัญชี ${email} สำเร็จ กรุณารอ Master Admin (${MASTER_ADMIN_EMAIL}) อนุมัติสิทธิ์`);
+        }
       } else {
         setErrorMsg(`ไม่พบบัญชี ${email} ในระบบ`);
       }
     } catch (err) {
-      setErrorMsg('ไม่สามารถเปิดป๊อปอัป Google Sign-In ได้ กรุณาเลือกบัญชีจากแท็บ "อีเมล Gmail" หรือ "สลับบัญชี"');
+      setErrorMsg('ไม่สามารถเปิดป๊อปอัป Google Sign-In ได้ กรุณาเลือกบัญชีจากแท็บ "อีเมล Gmail" หรือ "รายชื่อผู้ใช้"');
     } finally {
       setIsGoogleLoading(false);
     }
@@ -125,13 +165,17 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     }
   };
 
-  const handleRegisterSubmit = (e: React.FormEvent) => {
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!regEmail || !regName) return;
 
     if (onRegisterNewMember) {
-      onRegisterNewMember(regEmail.trim().toLowerCase(), regName.trim());
-      setSuccessMsg(`ส่งคำขอบัญชี Gmail ให้ Master Admin (${MASTER_ADMIN_EMAIL}) อนุมัติเรียบร้อยแล้ว`);
+      const regResult = await onRegisterNewMember(regEmail.trim().toLowerCase(), regName.trim());
+      if (regResult && !regResult.syncedToServer) {
+        setErrorMsg('ไม่สามารถส่งคำขอลงทะเบียนไปยังเซิร์ฟเวอร์กลางได้ กรุณาให้ Master Admin เพิ่มบัญชีโดยตรง');
+      } else {
+        setSuccessMsg(`ส่งคำขอบัญชี Gmail ให้ Master Admin (${MASTER_ADMIN_EMAIL}) อนุมัติเรียบร้อยแล้ว`);
+      }
       setRegisterMode(false);
       setRegEmail('');
       setRegName('');

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { User, MASTER_ADMIN_EMAIL } from '../types';
 import { KaenGreenLogo } from './KaenGreenLogo';
 import { googleSignIn } from '../firebaseAuth';
+import { upsertSignedInUserToFirestore } from '../firestoreSync';
 import {
   ShieldCheck,
   Mail,
@@ -18,7 +19,12 @@ import {
 interface LoginScreenProps {
   users: User[];
   onAuthenticated: (user: User, accessToken: string | null) => void;
-  onRegisterGmailUser: (email: string, name: string, avatarUrl?: string) => User;
+  onRegisterGmailUser: (
+    email: string,
+    name: string,
+    avatarUrl?: string,
+    overrideUser?: User
+  ) => Promise<{ user: User; syncedToServer: boolean }> | { user: User; syncedToServer: boolean };
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
@@ -32,7 +38,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [statusType, setStatusType] = useState<'error' | 'pending' | 'success' | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
 
-  const processGmailLogin = (rawEmail: string, name?: string, avatarUrl?: string, token: string | null = null) => {
+  const processGmailLogin = async (rawEmail: string, name?: string, avatarUrl?: string, token: string | null = null) => {
     const email = rawEmail.trim().toLowerCase();
     if (!email || !email.includes('@')) {
       setStatusType('error');
@@ -52,7 +58,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             suspended: false,
             lastLoginAt: new Date().toISOString()
           }
-        : onRegisterGmailUser(email, name || 'ปณิธาน ศรีบุญเรือง (Master Admin)', avatarUrl);
+        : (
+            await onRegisterGmailUser(
+              email,
+              name || 'ปณิธาน ศรีบุญเรือง (Master Admin)',
+              avatarUrl
+            )
+          ).user;
       setStatusType('success');
       setStatusMessage(`ยืนยันตัวตน Master Admin (${MASTER_ADMIN_EMAIL}) สำเร็จ กำลังเข้าสู่ระบบ...`);
       setTimeout(() => onAuthenticated(masterUser, token), 350);
@@ -84,15 +96,27 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
 
     // New Gmail user -> register as pending approval for Master Admin
-    const pendingUser = onRegisterGmailUser(
-      email,
-      name?.trim() || email.split('@')[0],
-      avatarUrl
-    );
-    setStatusType('pending');
-    setStatusMessage(
-      `ลงทะเบียนบัญชี ${pendingUser.email} เรียบร้อยแล้ว — กรุณารอ Master Admin (${MASTER_ADMIN_EMAIL}) อนุมัติและกำหนดสิทธิ์การใช้งานเมนู`
-    );
+    setIsLoading(true);
+    try {
+      const result = await onRegisterGmailUser(
+        email,
+        name?.trim() || email.split('@')[0],
+        avatarUrl
+      );
+      if (result.syncedToServer) {
+        setStatusType('pending');
+        setStatusMessage(
+          `ลงทะเบียนบัญชี ${result.user.email} และส่งข้อมูลถึง Master Admin (${MASTER_ADMIN_EMAIL}) เรียบร้อยแล้ว — กรุณารอการอนุมัติสิทธิ์`
+        );
+      } else {
+        setStatusType('error');
+        setStatusMessage(
+          `กรุณากดปุ่ม "Sign in with Google" ด้านบนเพื่อยืนยันตัวตนและส่งคำขอลงทะเบียนไปยังฐานข้อมูลกลาง Firestore (หรือแจ้ง Master Admin เพิ่มบัญชี ${result.user.email} โดยตรง)`
+        );
+      }
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleGoogleOAuthSignIn = async () => {
@@ -100,29 +124,60 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setStatusType(null);
     setStatusMessage('');
     try {
-      const { user, accessToken } = await googleSignIn();
-      if (user.email) {
-        processGmailLogin(
-          user.email,
-          user.displayName || undefined,
-          user.photoURL || undefined,
-          accessToken
-        );
-      } else {
+      const { user: fbUser, accessToken } = await googleSignIn();
+      if (!fbUser.email) {
         setStatusType('error');
         setStatusMessage('ไม่พบอีเมลจากบัญชี Google ที่เลือก');
+        return;
       }
+
+      // Persist & fetch canonical profile directly from central Firestore
+      const firestoreUser = await upsertSignedInUserToFirestore(fbUser);
+      if (firestoreUser) {
+        await onRegisterGmailUser(
+          firestoreUser.email,
+          firestoreUser.name,
+          firestoreUser.avatarUrl,
+          firestoreUser
+        );
+
+        if (firestoreUser.suspended) {
+          setStatusType('error');
+          setStatusMessage(`บัญชี ${firestoreUser.email} ถูกระงับการใช้งานชั่วคราว กรุณาติดต่อ Master Admin (${MASTER_ADMIN_EMAIL})`);
+          return;
+        }
+
+        if (!firestoreUser.approved && firestoreUser.email.toLowerCase() !== MASTER_ADMIN_EMAIL.toLowerCase()) {
+          setStatusType('pending');
+          setStatusMessage(
+            `ลงทะเบียนบัญชี ${firestoreUser.email} เข้าระบบฐานข้อมูลกลาง Firestore เรียบร้อยแล้ว — กรุณารอ Master Admin (${MASTER_ADMIN_EMAIL}) อนุมัติสิทธิ์`
+          );
+          return;
+        }
+
+        setStatusType('success');
+        setStatusMessage(`ยืนยันตัวตน ${firestoreUser.name} (${firestoreUser.email}) สำเร็จ กำลังเข้าสู่ระบบ...`);
+        setTimeout(() => onAuthenticated(firestoreUser, accessToken), 350);
+        return;
+      }
+
+      await processGmailLogin(
+        fbUser.email,
+        fbUser.displayName || undefined,
+        fbUser.photoURL || undefined,
+        accessToken
+      );
     } catch (err: any) {
       const code = err?.code || '';
       if (code === 'auth/configuration-missing') {
         setStatusType('error');
-        setStatusMessage('ระบบยังไม่ได้เปิดใช้งาน Google Sign-In Popup กรุณากรอกอีเมล Gmail ด้านล่างเพื่อเข้าสู่ระบบและตรวจสอบสิทธิ์');
+        setStatusMessage('ระบบยังไม่ได้เปิดใช้งาน Google Sign-In Popup กรุณากรอกอีเมล Gmail ด้านล่างเพื่อเข้าสู่ระบบ');
       } else if (code === 'auth/popup-blocked' || code === 'auth/popup-closed-by-user' || code === 'auth/unauthorized-domain') {
         setStatusType('error');
-        setStatusMessage('เบราว์เซอร์บล็อกหน้าต่างป๊อปอัป Google Sign-In กรุณากรอกอีเมล Gmail ด้านล่างเพื่อเข้าสู่ระบบ');
+        setStatusMessage('เบราว์เซอร์บล็อกหน้าต่างป๊อปอัป Google Sign-In หรือหน้าต่างถูกปิดก่อนเสร็จสิ้น กรุณาลองใหม่อีกครั้ง');
       } else {
         setStatusType('error');
-        setStatusMessage('ไม่สามารถเปิด Google Sign-In Popup ได้ กรุณาเข้าสู่ระบบด้วยอีเมล Gmail ด้านล่าง');
+        setStatusMessage(err?.message || 'ไม่สามารถเชื่อมต่อ Google Sign-In / Firestore ได้ กรุณาลองใหม่อีกครั้ง');
       }
     } finally {
       setIsLoading(false);

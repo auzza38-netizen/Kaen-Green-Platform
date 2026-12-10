@@ -1,0 +1,422 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isMasterAdmin() {
+      return isVerifiedUser() && request.auth.token.email.lower() == 'auzza38@gmail.com';
+    }
+
+    function isAdmin() {
+      return isMasterAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isApprovedMember() {
+      return isAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approved == true &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.suspended == false
+      );
+    }
+
+    function isOwnerUserDoc(data) {
+      return isVerifiedUser() && (
+        (('uid' in data) && data.uid == request.auth.uid) ||
+        (('email' in data) && data.email == request.auth.token.email.lower())
+      );
+    }
+
+    function isValidShippingMethod(m) {
+      return m in ['แก่นกรีนส่งเอง', 'ส่งเอง', 'ขนส่งเอกชน', 'ลูกค้ารับเอง'];
+    }
+
+    function isValidAdminGrant(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 200 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['id', 'name', 'email', 'role', 'isMasterAdmin', 'approved', 'suspended', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'name', 'email', 'role', 'isMasterAdmin', 'allowedTabs',
+          'phone', 'department', 'avatarUrl', 'approved', 'suspended',
+          'loginMethod', 'createdAt', 'lastLoginAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        (!('uid' in data) || (data.uid is string && data.uid.size() <= 128)) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.role in ['admin', 'member'] &&
+        data.isMasterAdmin is bool &&
+        (!('allowedTabs' in data) || (data.allowedTabs is list && data.allowedTabs.size() <= 10 && (data.allowedTabs.size() == 0 || data.allowedTabs[0] is string))) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 50)) &&
+        (!('department' in data) || (data.department is string && data.department.size() <= 200)) &&
+        (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 1000)) &&
+        data.approved is bool &&
+        data.suspended is bool &&
+        (!('loginMethod' in data) || data.loginMethod in ['email', 'google']) &&
+        data.createdAt is timestamp &&
+        (!('lastLoginAt' in data) || (data.lastLoginAt is string && data.lastLoginAt.size() <= 80));
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+          'id', 'code', 'name', 'category', 'unit', 'costPrice', 'sellingPrice',
+          'quantity', 'minQuantity', 'location', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'code', 'qrCode', 'name', 'category', 'unit', 'costPrice',
+          'sellingPrice', 'quantity', 'minQuantity', 'location', 'imageUrl',
+          'description', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 100 &&
+        (!('qrCode' in data) || (data.qrCode is string && data.qrCode.size() <= 120)) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 250 &&
+        data.category is string && data.category.size() <= 120 &&
+        data.unit is string && data.unit.size() <= 60 &&
+        data.costPrice is number && data.costPrice >= 0 &&
+        data.sellingPrice is number && data.sellingPrice >= 0 &&
+        data.quantity is number && data.quantity >= 0 &&
+        data.minQuantity is number && data.minQuantity >= 0 &&
+        data.location is string && data.location.size() <= 150 &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1000)) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 1000)) &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll(['id', 'name', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'recipientName', 'customerType', 'defaultShippingMethod',
+          'taxId', 'phone', 'email', 'address', 'notes', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 250 &&
+        (!('recipientName' in data) || (data.recipientName is string && data.recipientName.size() <= 200)) &&
+        (!('customerType' in data) || data.customerType in ['B2B_HORECA', 'SUPERMARKET', 'CORPORATE', 'SCHOOL_HOSPITAL', 'WHOLESALE_MARKET', 'ONLINE_SUBSCRIPTION', 'GENERAL']) &&
+        (!('defaultShippingMethod' in data) || isValidShippingMethod(data.defaultShippingMethod)) &&
+        (!('taxId' in data) || (data.taxId is string && data.taxId.size() <= 40)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 60)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+        (!('address' in data) || (data.address is string && data.address.size() <= 600)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 600)) &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll(['id', 'name', 'shippingAddress', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'contactName', 'supplierType', 'defaultShippingMethod',
+          'taxId', 'phone', 'email', 'shippingAddress', 'notes', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 250 &&
+        (!('contactName' in data) || (data.contactName is string && data.contactName.size() <= 200)) &&
+        (!('supplierType' in data) || data.supplierType in ['FARM_GAP', 'ORGANIC_GROUP', 'LOGISTICS', 'WHOLESALE']) &&
+        (!('defaultShippingMethod' in data) || isValidShippingMethod(data.defaultShippingMethod)) &&
+        (!('taxId' in data) || (data.taxId is string && data.taxId.size() <= 40)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 60)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+        data.shippingAddress is string && data.shippingAddress.size() >= 1 && data.shippingAddress.size() <= 600 &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 600)) &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCommercialDocument(data) {
+      return data.keys().hasAll([
+          'id', 'documentNo', 'type', 'customerName', 'items', 'subtotal',
+          'tax', 'discount', 'totalAmount', 'deliveryStatus', 'issuedBy',
+          'issuedAt', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'documentNo', 'type', 'partyType', 'customerId', 'supplierId',
+          'customerName', 'recipientName', 'customerAddress', 'customerTaxId',
+          'customerPhone', 'shippingMethod', 'items', 'subtotal', 'tax', 'discount',
+          'totalAmount', 'paymentMethod', 'deliveryStatus', 'trackingNo',
+          'deliveryCompany', 'deliveredAt', 'deliveredBy', 'deliveryRecipientSigned',
+          'deliveryNoteConfirm', 'poReferenceNo', 'notes', 'issuedBy', 'issuedAt',
+          'dueDate', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.documentNo is string && data.documentNo.size() >= 1 && data.documentNo.size() <= 80 &&
+        data.type in ['QUOTATION', 'DELIVERY_NOTE', 'BILLING_NOTE', 'RECEIPT', 'PURCHASE_ORDER'] &&
+        (!('partyType' in data) || data.partyType in ['CUSTOMER', 'SUPPLIER']) &&
+        (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128)) &&
+        (!('supplierId' in data) || (data.supplierId is string && data.supplierId.size() <= 128)) &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 250 &&
+        (!('recipientName' in data) || (data.recipientName is string && data.recipientName.size() <= 200)) &&
+        (!('customerAddress' in data) || (data.customerAddress is string && data.customerAddress.size() <= 600)) &&
+        (!('customerTaxId' in data) || (data.customerTaxId is string && data.customerTaxId.size() <= 40)) &&
+        (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 60)) &&
+        (!('shippingMethod' in data) || isValidShippingMethod(data.shippingMethod)) &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 100 && data.items[0] is map &&
+        data.subtotal is number && data.tax is number && data.discount is number && data.totalAmount is number &&
+        (!('paymentMethod' in data) || data.paymentMethod in ['CASH', 'PROMPTPAY', 'TRANSFER', 'CREDIT']) &&
+        data.deliveryStatus in ['PREPARING', 'IN_TRANSIT', 'DELIVERED', 'CANCELLED'] &&
+        (!('trackingNo' in data) || (data.trackingNo is string && data.trackingNo.size() <= 120)) &&
+        (!('deliveryCompany' in data) || (data.deliveryCompany is string && data.deliveryCompany.size() <= 200)) &&
+        (!('deliveredAt' in data) || (data.deliveredAt is string && data.deliveredAt.size() <= 80)) &&
+        (!('deliveredBy' in data) || (data.deliveredBy is string && data.deliveredBy.size() <= 200)) &&
+        (!('deliveryRecipientSigned' in data) || (data.deliveryRecipientSigned is string && data.deliveryRecipientSigned.size() <= 200)) &&
+        (!('deliveryNoteConfirm' in data) || (data.deliveryNoteConfirm is string && data.deliveryNoteConfirm.size() <= 500)) &&
+        (!('poReferenceNo' in data) || (data.poReferenceNo is string && data.poReferenceNo.size() <= 120)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 600)) &&
+        data.issuedBy is string && data.issuedBy.size() >= 1 && data.issuedBy.size() <= 200 &&
+        data.issuedAt is string && data.issuedAt.size() <= 80 &&
+        (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 80)) &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStockMovement(data) {
+      return data.keys().hasAll([
+          'id', 'productId', 'productCode', 'productName', 'type',
+          'quantity', 'balanceAfter', 'createdBy', 'ownerUid', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'productId', 'productCode', 'productName', 'type',
+          'quantity', 'balanceAfter', 'refDocumentNo', 'note',
+          'createdBy', 'ownerUid', 'createdAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128 &&
+        data.productCode is string && data.productCode.size() >= 1 && data.productCode.size() <= 100 &&
+        data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 250 &&
+        data.type in ['IN', 'OUT', 'ADJUST', 'SALE', 'RETURN'] &&
+        data.quantity is number &&
+        data.balanceAfter is number &&
+        (!('refDocumentNo' in data) || (data.refDocumentNo is string && data.refDocumentNo.size() <= 100)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 200 &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    // Delegated Admin Grants
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isMasterAdmin() || (isVerifiedUser() && request.auth.uid == uid));
+      allow list: if isMasterAdmin();
+      allow create: if isMasterAdmin() && isValidId(uid) && isValidAdminGrant(incoming()) && incoming().uid == uid && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isMasterAdmin() && isValidId(uid);
+    }
+
+    function preAddedDocId() {
+      return 'email_' + request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function hasPreApprovedInvite() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/users/$(preAddedDocId())) &&
+        get(/databases/$(database)/documents/users/$(preAddedDocId())).data.email == request.auth.token.email.lower() &&
+        get(/databases/$(database)/documents/users/$(preAddedDocId())).data.approved == true &&
+        get(/databases/$(database)/documents/users/$(preAddedDocId())).data.suspended == false;
+    }
+
+    // Users & Permissions
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || isOwnerUserDoc(existing()));
+      allow list: if isAdmin() || (isVerifiedUser() && (resource.data.uid == request.auth.uid || resource.data.email == request.auth.token.email.lower()));
+
+      allow create: if isValidId(userId) && isValidUserProfile(incoming()) && incoming().createdAt == request.time && (
+        (isAdmin() && incoming().id == userId && incoming().isMasterAdmin == false && incoming().email != 'auzza38@gmail.com') ||
+        (
+          isVerifiedUser() &&
+          userId == request.auth.uid &&
+          incoming().id == userId &&
+          incoming().uid == request.auth.uid &&
+          incoming().email == request.auth.token.email.lower() &&
+          (
+            (incoming().email == 'auzza38@gmail.com' && incoming().role == 'admin' && incoming().isMasterAdmin == true && incoming().approved == true && incoming().suspended == false) ||
+            (incoming().email != 'auzza38@gmail.com' && incoming().role == 'member' && incoming().isMasterAdmin == false && incoming().approved == false && incoming().suspended == false) ||
+            (
+              hasPreApprovedInvite() &&
+              incoming().email != 'auzza38@gmail.com' &&
+              incoming().isMasterAdmin == false &&
+              incoming().approved == true &&
+              incoming().suspended == false &&
+              incoming().role == get(/databases/$(database)/documents/users/$(preAddedDocId())).data.role
+            )
+          )
+        )
+      );
+
+      allow update: if isValidId(userId) && isValidUserProfile(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt && (
+        (
+          isAdmin() &&
+          existing().email != 'auzza38@gmail.com' &&
+          incoming().email == existing().email &&
+          incoming().isMasterAdmin == false
+        ) ||
+        (
+          isMasterAdmin() &&
+          (existing().email == 'auzza38@gmail.com' ? incoming().isMasterAdmin == true : incoming().isMasterAdmin == false)
+        ) ||
+        (
+          isOwnerUserDoc(existing()) &&
+          incoming().email == existing().email &&
+          incoming().role == existing().role &&
+          incoming().isMasterAdmin == existing().isMasterAdmin &&
+          incoming().approved == existing().approved &&
+          incoming().suspended == existing().suspended &&
+          (!('allowedTabs' in existing()) || incoming().allowedTabs == existing().allowedTabs) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarUrl', 'lastLoginAt', 'uid', 'phone', 'department'])
+        )
+      );
+
+      allow delete: if isValidId(userId) && (
+        (isMasterAdmin() && existing().email != 'auzza38@gmail.com') ||
+        (isVerifiedUser() && userId == preAddedDocId() && exists(/databases/$(database)/documents/users/$(request.auth.uid)))
+      );
+    }
+
+    // Warehouse Products
+    match /products/{productId} {
+      allow get: if isValidId(productId) && isApprovedMember();
+      allow list: if isApprovedMember();
+      allow create: if isValidId(productId) && isApprovedMember() && isValidProduct(incoming()) &&
+        incoming().id == productId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(productId) && isApprovedMember() && isValidProduct(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'code', 'qrCode', 'name', 'category', 'unit', 'costPrice',
+            'sellingPrice', 'quantity', 'minQuantity', 'location',
+            'imageUrl', 'description', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(productId) && isAdmin();
+    }
+
+    // Customers
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && isApprovedMember();
+      allow list: if isApprovedMember();
+      allow create: if isValidId(customerId) && isApprovedMember() && isValidCustomer(incoming()) &&
+        incoming().id == customerId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(customerId) && isApprovedMember() && isValidCustomer(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'recipientName', 'customerType', 'defaultShippingMethod',
+            'taxId', 'phone', 'email', 'address', 'notes', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(customerId) && isAdmin();
+    }
+
+    // Suppliers
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId) && isApprovedMember();
+      allow list: if isApprovedMember();
+      allow create: if isValidId(supplierId) && isApprovedMember() && isValidSupplier(incoming()) &&
+        incoming().id == supplierId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(supplierId) && isApprovedMember() && isValidSupplier(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'contactName', 'supplierType', 'defaultShippingMethod',
+            'taxId', 'phone', 'email', 'shippingAddress', 'notes', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(supplierId) && isAdmin();
+    }
+
+    // Commercial Documents & Delivery Tracking
+    match /documents/{documentId} {
+      allow get: if isValidId(documentId) && isApprovedMember();
+      allow list: if isApprovedMember();
+      allow create: if isValidId(documentId) && isApprovedMember() && isValidCommercialDocument(incoming()) &&
+        incoming().id == documentId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(documentId) && isApprovedMember() && isValidCommercialDocument(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            !(existing().deliveryStatus in ['DELIVERED', 'CANCELLED']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'deliveryStatus', 'trackingNo', 'deliveryCompany', 'deliveredAt',
+              'deliveredBy', 'deliveryRecipientSigned', 'deliveryNoteConfirm', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(documentId) && isAdmin();
+    }
+
+    // Stock Movements (Append-only Audit Ledger)
+    match /movements/{movementId} {
+      allow get: if isValidId(movementId) && isApprovedMember();
+      allow list: if isApprovedMember();
+      allow create: if isValidId(movementId) && isApprovedMember() && isValidStockMovement(incoming()) &&
+        incoming().id == movementId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(movementId) && isMasterAdmin();
+    }
+  }
+}

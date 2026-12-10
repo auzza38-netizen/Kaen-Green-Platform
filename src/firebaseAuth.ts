@@ -8,28 +8,32 @@ import {
   Auth,
   User as FirebaseUser
 } from 'firebase/auth';
+import { getFirestore, Firestore } from 'firebase/firestore';
 
-interface FirebaseRuntimeConfig {
+export interface FirebaseRuntimeConfig {
   apiKey?: string;
   authDomain?: string;
   projectId?: string;
+  firestoreDatabaseId?: string;
   storageBucket?: string;
   messagingSenderId?: string;
   appId?: string;
 }
 
-const configModules = import.meta.glob<
-  { default: Omit<FirebaseRuntimeConfig, 'apiKey'> }
->('../firebase-applet-config.json', { eager: true });
+const configModules = import.meta.glob<{ default: FirebaseRuntimeConfig }>(
+  '../firebase-applet-config.json',
+  { eager: true }
+);
 
 const getRuntimeFirebaseConfig = (): FirebaseRuntimeConfig | null => {
   const env = import.meta.env;
-  const apiKey = env.VITE_FIREBASE_API_KEY?.trim();
+  const fileConfig = configModules['../firebase-applet-config.json']?.default;
+
+  const apiKey = env.VITE_FIREBASE_API_KEY?.trim() || fileConfig?.apiKey?.trim();
   if (!apiKey) return null;
 
-  const fileConfig = configModules['../firebase-applet-config.json']?.default;
-  const authDomain = env.VITE_FIREBASE_AUTH_DOMAIN || fileConfig?.authDomain;
-  const projectId = env.VITE_FIREBASE_PROJECT_ID || fileConfig?.projectId;
+  const authDomain = env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || fileConfig?.authDomain?.trim();
+  const projectId = env.VITE_FIREBASE_PROJECT_ID?.trim() || fileConfig?.projectId?.trim();
   if (!authDomain || !projectId) return null;
 
   const projectDefaults = projectId === fileConfig?.projectId ? fileConfig : undefined;
@@ -37,28 +41,41 @@ const getRuntimeFirebaseConfig = (): FirebaseRuntimeConfig | null => {
     apiKey,
     authDomain,
     projectId,
-    storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || projectDefaults?.storageBucket,
-    messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || projectDefaults?.messagingSenderId,
-    appId: env.VITE_FIREBASE_APP_ID || projectDefaults?.appId
+    firestoreDatabaseId:
+      env.VITE_FIREBASE_DATABASE_ID?.trim() || projectDefaults?.firestoreDatabaseId?.trim(),
+    storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET?.trim() || projectDefaults?.storageBucket,
+    messagingSenderId:
+      env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() || projectDefaults?.messagingSenderId,
+    appId: env.VITE_FIREBASE_APP_ID?.trim() || projectDefaults?.appId
   };
 };
 
+export const firebaseConfig = getRuntimeFirebaseConfig();
+
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
+let db: Firestore | null = null;
 
 try {
-  const config = getRuntimeFirebaseConfig();
-  if (config) {
-    app = getApps().length > 0 ? getApp() : initializeApp(config);
+  if (firebaseConfig) {
+    app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
     auth = getAuth(app);
+    db = firebaseConfig.firestoreDatabaseId
+      ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+      : getFirestore(app);
   } else if (getApps().length > 0) {
     app = getApp();
     auth = getAuth(app);
+    db = getFirestore(app);
   }
-} catch {
+} catch (err) {
+  console.error('Firebase initialization failed:', err);
   app = null;
   auth = null;
+  db = null;
 }
+
+export { app, auth, db };
 
 const provider = new GoogleAuthProvider();
 provider.setCustomParameters({
@@ -69,6 +86,7 @@ let isSigningIn = false;
 let cachedAccessToken: string | null = null;
 
 export const isFirebaseConfigured = (): boolean => Boolean(auth);
+export const isFirestoreConfigured = (): boolean => Boolean(db && auth);
 
 export const initFirebaseAuth = (
   onAuthSuccess?: (user: FirebaseUser, token: string | null) => void,
@@ -95,7 +113,7 @@ export const googleSignIn = async (): Promise<{
 }> => {
   if (!auth) {
     const err = new Error('Google Sign-In popup is not configured in this build.');
-    (err as any).code = 'auth/configuration-missing';
+    (err as { code?: string }).code = 'auth/configuration-missing';
     throw err;
   }
 
