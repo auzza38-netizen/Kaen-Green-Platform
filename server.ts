@@ -1,7 +1,8 @@
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
-import { createServer as createViteServer } from 'vite';
+import { createServer as createViteServer, loadEnv } from 'vite';
+import { getFirebaseBrowserConfig } from './netlify/functions/firebase-browser-config.mjs';
 import { GoogleGenAI, Type } from '@google/genai';
 import {
   INITIAL_PRODUCTS,
@@ -119,6 +120,21 @@ performAutoBackup();
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '10mb' }));
+
+  const firebaseEnv = loadEnv(
+    process.env.NODE_ENV === 'production' ? 'production' : 'development',
+    process.cwd(),
+    'FIREBASE_WEB_API_KEY'
+  );
+  app.get('/api/firebase-browser-config', (_req, res) => {
+    const config = getFirebaseBrowserConfig(firebaseEnv.FIREBASE_WEB_API_KEY);
+    res.set('Cache-Control', 'no-store');
+    if (!config) {
+      res.status(503).end();
+      return;
+    }
+    res.json(config);
+  });
 
   // API Endpoints
   app.get('/api/health', (req, res) => {
