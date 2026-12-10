@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import { createServer as createViteServer } from 'vite';
-import { parsePoWithGemini } from './netlify/functions/ocr-po.mjs';
+import { formatGeminiOcrError, parsePoWithGemini } from './netlify/functions/ocr-po.mjs';
 import {
   INITIAL_PRODUCTS,
   INITIAL_MOVEMENTS,
@@ -689,13 +689,8 @@ async function startServer() {
       res.json({ success: true, poData });
     } catch (error: any) {
       console.error('PO OCR Error:', error);
-      const status = Number(error?.statusCode) || 500;
-      res.status(status).json({
-        error:
-          status === 400
-            ? error.message
-            : `ไม่สามารถอ่านข้อมูลใบ PO ด้วย OCR ได้: ${error?.message || 'โปรดลองใหม่อีกครั้ง'}`
-      });
+      const formatted = formatGeminiOcrError(error);
+      res.status(formatted.status).json({ error: formatted.message });
     }
   });
 

@@ -11,6 +11,74 @@ const readServerEnv = (key) => {
   return typeof process !== 'undefined' ? cleanEnv(process.env?.[key]) : '';
 };
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const extractGeminiErrorInfo = (error) => {
+  const rawMessage = error instanceof Error ? error.message : String(error || '');
+  let code = Number(error?.status || error?.statusCode || 0);
+  let statusText = '';
+  let message = rawMessage;
+
+  try {
+    const parsed = JSON.parse(rawMessage);
+    if (parsed?.error) {
+      code = Number(parsed.error.code || code);
+      statusText = String(parsed.error.status || '');
+      message = String(parsed.error.message || rawMessage);
+    }
+  } catch {
+    // Raw message is plain text
+  }
+
+  const combined = `${code} ${statusText} ${message} ${rawMessage}`.toUpperCase();
+  return { code, statusText, message, rawMessage, combined };
+};
+
+export const formatGeminiOcrError = (error) => {
+  if (error?.statusCode === 400 && error?.isUserError) {
+    return { status: 400, message: error.message };
+  }
+
+  const info = extractGeminiErrorInfo(error);
+
+  if (info.code === 403 || info.combined.includes('PERMISSION_DENIED') || info.combined.includes('ACCESS_DENIED')) {
+    return {
+      status: 403,
+      message:
+        'API Key ในตัวแปร GEMINI_API_KEY ไม่มีสิทธิ์ใช้งานบริการ Gemini API (403 PERMISSION_DENIED) — กรุณาสร้างคีย์ใหม่จาก Google AI Studio (aistudio.google.com/apikey) โดยไม่ตั้งค่า HTTP Referrer restriction และเปิดสิทธิ์ Generative Language API แล้วนำไปอัปเดตใน Netlify Environment Variables > GEMINI_API_KEY (เปิดสิทธิ์ Functions) จากนั้นสั่ง Deploy ใหม่'
+    };
+  }
+
+  if (info.code === 400 && (info.combined.includes('API_KEY_INVALID') || info.combined.includes('API KEY NOT VALID'))) {
+    return {
+      status: 400,
+      message:
+        'ค่า GEMINI_API_KEY ไม่ถูกต้อง (API_KEY_INVALID) — กรุณาตรวจสอบคีย์จาก Google AI Studio (aistudio.google.com/apikey) ใน Settings > Secrets หรือ Netlify Environment Variables'
+    };
+  }
+
+  if (info.code === 429 || info.combined.includes('RESOURCE_EXHAUSTED')) {
+    return {
+      status: 429,
+      message:
+        'โควต้าการใช้งาน Gemini API เต็มชั่วคราว (429 RESOURCE_EXHAUSTED) — กรุณารอสักครู่แล้วลองใหม่ หรือตรวจสอบโควต้า/Billing ของ API Key'
+    };
+  }
+
+  if (info.code === 404 || info.combined.includes('NOT_FOUND')) {
+    return {
+      status: 404,
+      message:
+        'ไม่พบโมเดล Gemini ที่ระบุสำหรับ API Key นี้ (404 NOT_FOUND) — กรุณาตรวจสอบค่า GEMINI_API_KEY หรือกำหนดตัวแปร GEMINI_MODEL ให้ตรงกับโมเดลที่บัญชีรองรับ'
+    };
+  }
+
+  return {
+    status: info.code >= 400 && info.code < 600 ? info.code : 500,
+    message: `ไม่สามารถอ่านข้อมูลใบ PO ด้วย OCR ได้: ${info.message || 'โปรดลองใหม่อีกครั้ง'}`
+  };
+};
+
 export async function parsePoWithGemini({
   fileDataBase64,
   mimeType,
@@ -24,23 +92,32 @@ export async function parsePoWithGemini({
       'ยังไม่ได้ตั้งค่า GEMINI_API_KEY ในระบบ กรุณาเพิ่มตัวแปร GEMINI_API_KEY ใน Netlify Environment Variables (เปิดสิทธิ์ Functions) หรือ AI Studio Settings > Secrets แล้วลองใหม่อีกครั้ง'
     );
     err.statusCode = 400;
+    err.isUserError = true;
     throw err;
   }
 
   if (!fileDataBase64 && (!rawText || !String(rawText).trim())) {
     const err = new Error('กรุณาอัปโหลดไฟล์ภาพ/PDF ใบสั่งซื้อ (PO) หรือวางข้อความจากใบ PO');
     err.statusCode = 400;
+    err.isUserError = true;
     throw err;
   }
 
+  const useVertexAi =
+    resolvedApiKey.startsWith('AQ.') ||
+    readServerEnv('GOOGLE_GENAI_USE_VERTEXAI').toLowerCase() === 'true';
+
   const ai = new GoogleGenAI({
     apiKey: resolvedApiKey,
+    ...(useVertexAi ? { vertexai: true } : {}),
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build'
       }
     }
   });
+
+  const modelName = readServerEnv('GEMINI_MODEL') || 'gemini-4-hydrogen';
 
   const safeCatalog = Array.isArray(catalog) ? catalog : [];
   const catalogHint =
@@ -71,8 +148,8 @@ export async function parsePoWithGemini({
   }
   parts.push({ text: promptText });
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+  const requestPayload = {
+    model: modelName,
     contents: { parts },
     config: {
       responseMimeType: 'application/json',
@@ -104,7 +181,29 @@ export async function parsePoWithGemini({
         }
       }
     }
-  });
+  };
+
+  let response;
+  let lastError;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      response = await ai.models.generateContent(requestPayload);
+      break;
+    } catch (err) {
+      lastError = err;
+      const info = extractGeminiErrorInfo(err);
+      const isTransient = info.code === 503 || info.combined.includes('UNAVAILABLE');
+      if (isTransient && attempt === 0) {
+        await sleep(800);
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  if (!response) {
+    throw lastError || new Error('ไม่ได้รับการตอบกลับจาก Gemini API');
+  }
 
   const parsed = JSON.parse((response.text ?? '{}').trim());
   const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
@@ -193,11 +292,10 @@ export default async (request) => {
     });
   } catch (error) {
     console.error('Netlify PO OCR Error:', error);
-    const status = Number(error?.statusCode) || 500;
-    const message =
-      status === 400
-        ? error.message
-        : `ไม่สามารถอ่านข้อมูลใบ PO ด้วย OCR ได้: ${error?.message || 'โปรดลองใหม่อีกครั้ง'}`;
-    return new Response(JSON.stringify({ error: message }), { status, headers });
+    const formatted = formatGeminiOcrError(error);
+    return new Response(JSON.stringify({ error: formatted.message }), {
+      status: formatted.status,
+      headers
+    });
   }
 };
