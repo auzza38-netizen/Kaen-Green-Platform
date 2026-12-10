@@ -169,12 +169,28 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       );
     } catch (err: any) {
       const code = err?.code || '';
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
       if (code === 'auth/configuration-missing') {
         setStatusType('error');
-        setStatusMessage('ระบบยังไม่ได้เปิดใช้งาน Google Sign-In Popup กรุณากรอกอีเมล Gmail ด้านล่างเพื่อเข้าสู่ระบบ');
-      } else if (code === 'auth/popup-blocked' || code === 'auth/popup-closed-by-user' || code === 'auth/unauthorized-domain') {
+        setStatusMessage(
+          'ยังไม่ได้ตั้งค่า Firebase API Key ในหน้านี้ (หรือยังเป็นเวอร์ชันเก่าบน Netlify) — กรุณารี deploy เวอร์ชันล่าสุด หรือเพิ่มตัวแปร VITE_FIREBASE_API_KEY ใน Netlify Environment Variables'
+        );
+      } else if (code === 'auth/unauthorized-domain') {
         setStatusType('error');
-        setStatusMessage('เบราว์เซอร์บล็อกหน้าต่างป๊อปอัป Google Sign-In หรือหน้าต่างถูกปิดก่อนเสร็จสิ้น กรุณาลองใหม่อีกครั้ง');
+        setStatusMessage(
+          `โดเมน "${host}" ยังไม่ได้รับอนุญาตให้ใช้ Google Sign-In — กรุณาเพิ่ม "${host}" ใน Firebase Console > Authentication > Settings > Authorized domains`
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        setStatusType('error');
+        setStatusMessage(
+          'ยังไม่ได้เปิดใช้งาน Google Provider ใน Firebase Authentication — กรุณาเปิดที่ Firebase Console > Authentication > Sign-in method > Google'
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setStatusType('error');
+        setStatusMessage('เบราว์เซอร์บล็อกหน้าต่างป๊อปอัป Google Sign-In กรุณาอนุญาต Pop-ups สำหรับเว็บไซต์นี้แล้วลองใหม่อีกครั้ง');
+      } else if (code === 'auth/popup-closed-by-user') {
+        setStatusType('error');
+        setStatusMessage('หน้าต่างเข้าสู่ระบบ Google ถูกปิดก่อนเสร็จสิ้น กรุณากดปุ่มเข้าสู่ระบบใหม่อีกครั้ง');
       } else {
         setStatusType('error');
         setStatusMessage(err?.message || 'ไม่สามารถเชื่อมต่อ Google Sign-In / Firestore ได้ กรุณาลองใหม่อีกครั้ง');

@@ -130,8 +130,22 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       } else {
         setErrorMsg(`ไม่พบบัญชี ${email} ในระบบ`);
       }
-    } catch (err) {
-      setErrorMsg('ไม่สามารถเปิดป๊อปอัป Google Sign-In ได้ กรุณาเลือกบัญชีจากแท็บ "อีเมล Gmail" หรือ "รายชื่อผู้ใช้"');
+    } catch (err: any) {
+      const code = err?.code || '';
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      if (code === 'auth/unauthorized-domain') {
+        setErrorMsg(
+          `โดเมน "${host}" ยังไม่ได้รับอนุญาตใน Firebase Authentication — กรุณาเพิ่ม "${host}" ใน Firebase Console > Authentication > Settings > Authorized domains`
+        );
+      } else if (code === 'auth/configuration-missing') {
+        setErrorMsg(
+          'ยังไม่ได้ตั้งค่า Firebase API Key ในเวอร์ชันที่เปิดอยู่ กรุณารี deploy เวอร์ชันล่าสุดหรือกำหนด VITE_FIREBASE_API_KEY'
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setErrorMsg('เบราว์เซอร์บล็อกป๊อปอัป Google Sign-In กรุณาอนุญาต Pop-ups แล้วลองใหม่อีกครั้ง');
+      } else {
+        setErrorMsg('ไม่สามารถเปิดป๊อปอัป Google Sign-In ได้ กรุณาเลือกบัญชีจากแท็บ "อีเมล Gmail" หรือ "รายชื่อผู้ใช้"');
+      }
     } finally {
       setIsGoogleLoading(false);
     }
