@@ -8,7 +8,7 @@ import {
   Auth,
   User as FirebaseUser
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore, Firestore } from 'firebase/firestore';
+import { getFirestore, Firestore } from 'firebase/firestore';
 import fileConfigJson from '../firebase-applet-config.json';
 
 export interface FirebaseRuntimeConfig {
@@ -21,23 +21,40 @@ export interface FirebaseRuntimeConfig {
   appId?: string;
 }
 
+export type FirebaseConfigIssue = 'missing-api-key' | 'invalid-api-key' | 'missing-project' | null;
+
 const cleanEnvValue = (value?: string): string =>
   typeof value === 'string' ? value.trim().replace(/^["']|["']$/g, '') : '';
+
+export const isValidFirebaseWebApiKey = (value: string): boolean =>
+  /^AIza[0-9A-Za-z_-]{30,}$/.test(value);
+
+let configIssue: FirebaseConfigIssue = null;
 
 const buildRuntimeFirebaseConfig = (): FirebaseRuntimeConfig | null => {
   const env = import.meta.env;
   const fileConfig = fileConfigJson as FirebaseRuntimeConfig | undefined;
 
-  const apiKey =
-    cleanEnvValue(env.VITE_FIREBASE_WEB_API_KEY) ||
-    cleanEnvValue(env.VITE_FIREBASE_API_KEY) ||
-    cleanEnvValue(fileConfig?.apiKey);
-  if (!apiKey) return null;
+  const candidateKeys = [
+    cleanEnvValue(env.VITE_FIREBASE_WEB_API_KEY),
+    cleanEnvValue(env.VITE_FIREBASE_API_KEY),
+    cleanEnvValue(fileConfig?.apiKey)
+  ].filter(Boolean);
+
+  const apiKey = candidateKeys.find(isValidFirebaseWebApiKey);
+  if (!apiKey) {
+    configIssue = candidateKeys.length > 0 ? 'invalid-api-key' : 'missing-api-key';
+    return null;
+  }
 
   const authDomain = cleanEnvValue(env.VITE_FIREBASE_AUTH_DOMAIN) || cleanEnvValue(fileConfig?.authDomain);
   const projectId = cleanEnvValue(env.VITE_FIREBASE_PROJECT_ID) || cleanEnvValue(fileConfig?.projectId);
-  if (!authDomain || !projectId) return null;
+  if (!authDomain || !projectId) {
+    configIssue = 'missing-project';
+    return null;
+  }
 
+  configIssue = null;
   const projectDefaults = projectId === fileConfig?.projectId ? fileConfig : undefined;
   return {
     apiKey,
@@ -77,33 +94,11 @@ const applyFirebaseConfig = (config: FirebaseRuntimeConfig | null) => {
 // Synchronously initialize directly from frontend env & firebase-applet-config.json
 applyFirebaseConfig(firebaseConfig);
 
-let initPromise: Promise<boolean> | null = null;
-
 export const initializeFirebase = async (): Promise<boolean> => {
   if (!auth || !db) {
     applyFirebaseConfig(buildRuntimeFirebaseConfig());
   }
-  if (!auth) return false;
-  if (initPromise) return initPromise;
-
-  initPromise = (async () => {
-    try {
-      if (db) {
-        try {
-          await getDocFromServer(doc(db, 'test', 'connection'));
-        } catch (error) {
-          if (error instanceof Error && error.message.includes('the client is offline')) {
-            console.error('Please check your Firebase configuration.');
-          }
-        }
-      }
-      return Boolean(auth);
-    } catch {
-      return Boolean(auth);
-    }
-  })();
-
-  return initPromise;
+  return Boolean(auth);
 };
 
 const provider = new GoogleAuthProvider();
@@ -116,6 +111,7 @@ let cachedAccessToken: string | null = null;
 
 export const isFirebaseConfigured = (): boolean => Boolean(auth);
 export const isFirestoreConfigured = (): boolean => Boolean(db && auth);
+export const getFirebaseConfigIssue = (): FirebaseConfigIssue => configIssue;
 
 export const initFirebaseAuth = (
   onAuthSuccess?: (user: FirebaseUser, token: string | null) => void,
@@ -144,8 +140,15 @@ export const googleSignIn = async (): Promise<{
     await initializeFirebase();
   }
   if (!auth) {
-    const err = new Error('Google Sign-In popup is not configured in this build.');
-    (err as { code?: string }).code = 'auth/configuration-missing';
+    const isInvalidFormat = configIssue === 'invalid-api-key';
+    const err = new Error(
+      isInvalidFormat
+        ? 'VITE_FIREBASE_WEB_API_KEY is not a valid Firebase Web API Key (must start with AIza...).'
+        : 'Google Sign-In popup is not configured in this build.'
+    );
+    (err as { code?: string }).code = isInvalidFormat
+      ? 'auth/invalid-api-key-format'
+      : 'auth/configuration-missing';
     throw err;
   }
 

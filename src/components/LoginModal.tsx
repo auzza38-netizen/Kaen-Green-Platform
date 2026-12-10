@@ -137,6 +137,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         setErrorMsg(
           `โดเมน "${host}" ยังไม่ได้รับอนุญาตใน Firebase Authentication — กรุณาเพิ่ม "${host}" ใน Firebase Console > Authentication > Settings > Authorized domains`
         );
+      } else if (code === 'auth/invalid-api-key-format') {
+        setErrorMsg(
+          'ค่า VITE_FIREBASE_WEB_API_KEY ไม่ถูกต้อง (Firebase Web API Key ต้องขึ้นต้นด้วย "AIza..." จาก Firebase Console ไม่ใช่คีย์ AQ.) กรุณาเปลี่ยนค่าแล้วลองใหม่'
+        );
       } else if (code === 'auth/configuration-missing') {
         setErrorMsg(
           'ยังไม่ได้ตั้งค่า Firebase API Key ใน Build นี้ — กรุณากำหนด VITE_FIREBASE_WEB_API_KEY ใน Netlify แล้ว Deploy ใหม่'

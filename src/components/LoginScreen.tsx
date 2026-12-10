@@ -170,7 +170,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     } catch (err: any) {
       const code = err?.code || '';
       const host = typeof window !== 'undefined' ? window.location.hostname : '';
-      if (code === 'auth/configuration-missing') {
+      if (code === 'auth/invalid-api-key-format') {
+        setStatusType('error');
+        setStatusMessage(
+          'ค่า VITE_FIREBASE_WEB_API_KEY ไม่ใช่ Firebase Web API Key (ต้องขึ้นต้นด้วย "AIza..." จาก Firebase Console > Project Settings > General > Web API Key ไม่ใช่คีย์ AQ.) กรุณาแก้ไขค่าใน Secrets / Netlify Environment Variables'
+        );
+      } else if (code === 'auth/configuration-missing') {
         setStatusType('error');
         setStatusMessage(
           'ยังไม่ได้ตั้งค่า Firebase API Key ในหน้านี้ — กรุณาเพิ่มตัวแปร VITE_FIREBASE_WEB_API_KEY ใน Environment Variables บน Netlify แล้วสั่ง Deploy ใหม่'
