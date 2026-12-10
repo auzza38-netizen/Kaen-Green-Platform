@@ -151,7 +151,23 @@ const mapDocToUser = (data: Record<string, unknown>, docId: string): User & { ui
   };
 };
 
-export const upsertSignedInUserToFirestore = async (
+const upsertUserInFlight = new Map<string, Promise<(User & { uid?: string }) | null>>();
+
+export const upsertSignedInUserToFirestore = (
+  fbUser: FirebaseUser
+): Promise<(User & { uid?: string }) | null> => {
+  if (!db || !fbUser.email) return Promise.resolve(null);
+  const existingPromise = upsertUserInFlight.get(fbUser.uid);
+  if (existingPromise) return existingPromise;
+
+  const task = upsertSignedInUserToFirestoreImpl(fbUser).finally(() => {
+    upsertUserInFlight.delete(fbUser.uid);
+  });
+  upsertUserInFlight.set(fbUser.uid, task);
+  return task;
+};
+
+const upsertSignedInUserToFirestoreImpl = async (
   fbUser: FirebaseUser
 ): Promise<(User & { uid?: string }) | null> => {
   if (!db || !fbUser.email) return null;

@@ -127,7 +127,9 @@ async function startServer() {
     'FIREBASE_WEB_API_KEY'
   );
   app.get('/api/firebase-browser-config', (_req, res) => {
-    const config = getFirebaseBrowserConfig(firebaseEnv.FIREBASE_WEB_API_KEY);
+    const config = getFirebaseBrowserConfig(
+      process.env.FIREBASE_WEB_API_KEY || firebaseEnv.FIREBASE_WEB_API_KEY
+    );
     res.set('Cache-Control', 'no-store');
     if (!config) {
       res.status(503).end();

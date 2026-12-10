@@ -23,7 +23,10 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string;
     }
 
     function isMasterAdmin() {
@@ -254,7 +257,11 @@ service cloud.firestore {
 
     // Users & Permissions
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isAdmin() || isOwnerUserDoc(existing()));
+      allow get: if isValidId(userId) && (
+        isAdmin() ||
+        (isVerifiedUser() && (userId == request.auth.uid || userId == preAddedDocId())) ||
+        (resource != null && isOwnerUserDoc(existing()))
+      );
       allow list: if isAdmin() || (isVerifiedUser() && (resource.data.uid == request.auth.uid || resource.data.email == request.auth.token.email.lower()));
 
       allow create: if isValidId(userId) && isValidUserProfile(incoming()) && incoming().createdAt == request.time && (

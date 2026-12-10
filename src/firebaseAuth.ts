@@ -8,8 +8,8 @@ import {
   Auth,
   User as FirebaseUser
 } from 'firebase/auth';
-import { getFirestore, Firestore } from 'firebase/firestore';
-import fileConfig from '../firebase-applet-config.json';
+import { doc, getDocFromServer, getFirestore, Firestore } from 'firebase/firestore';
+import fileConfigJson from '../firebase-applet-config.json';
 
 export interface FirebaseRuntimeConfig {
   apiKey?: string;
@@ -21,57 +21,96 @@ export interface FirebaseRuntimeConfig {
   appId?: string;
 }
 
-const getRuntimeFirebaseConfig = async (): Promise<FirebaseRuntimeConfig | null> => {
-  const response = await fetch('/api/firebase-browser-config', {
-    signal: AbortSignal.timeout(5000)
-  });
-  if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
-    return null;
-  }
+const buildRuntimeFirebaseConfig = (overrideApiKey?: string): FirebaseRuntimeConfig | null => {
+  const env = import.meta.env;
+  const fileConfig = fileConfigJson as FirebaseRuntimeConfig | undefined;
 
-  const { apiKey } = await response.json();
-  if (typeof apiKey !== 'string' || !apiKey.trim()) return null;
+  const apiKey =
+    overrideApiKey?.trim() ||
+    env.VITE_FIREBASE_API_KEY?.trim() ||
+    fileConfig?.apiKey?.trim();
+  if (!apiKey) return null;
 
-  const authDomain = import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || fileConfig.authDomain?.trim();
-  const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim() || fileConfig.projectId?.trim();
+  const authDomain = env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || fileConfig?.authDomain?.trim();
+  const projectId = env.VITE_FIREBASE_PROJECT_ID?.trim() || fileConfig?.projectId?.trim();
   if (!authDomain || !projectId) return null;
 
-  const projectDefaults = projectId === fileConfig.projectId ? fileConfig : undefined;
+  const projectDefaults = projectId === fileConfig?.projectId ? fileConfig : undefined;
   return {
-    apiKey: apiKey.trim(),
+    apiKey,
     authDomain,
     projectId,
     firestoreDatabaseId:
-      import.meta.env.VITE_FIREBASE_DATABASE_ID?.trim() || projectDefaults?.firestoreDatabaseId?.trim(),
-    storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET?.trim() || projectDefaults?.storageBucket,
+      env.VITE_FIREBASE_DATABASE_ID?.trim() || projectDefaults?.firestoreDatabaseId?.trim(),
+    storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET?.trim() || projectDefaults?.storageBucket,
     messagingSenderId:
-      import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() || projectDefaults?.messagingSenderId,
-    appId: import.meta.env.VITE_FIREBASE_APP_ID?.trim() || projectDefaults?.appId
+      env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() || projectDefaults?.messagingSenderId,
+    appId: env.VITE_FIREBASE_APP_ID?.trim() || projectDefaults?.appId
   };
 };
 
-let app: FirebaseApp | null = null;
-let auth: Auth | null = null;
-let db: Firestore | null = null;
+export let firebaseConfig: FirebaseRuntimeConfig | null = buildRuntimeFirebaseConfig();
+export let app: FirebaseApp | null = null;
+export let auth: Auth | null = null;
+export let db: Firestore | null = null;
 
-export const initializeFirebase = async (): Promise<void> => {
+const applyFirebaseConfig = (config: FirebaseRuntimeConfig | null) => {
+  if (!config) return;
   try {
-    const firebaseConfig = await getRuntimeFirebaseConfig();
-    app = getApps().length > 0 ? getApp() : firebaseConfig ? initializeApp(firebaseConfig) : null;
-    if (!app) return;
+    firebaseConfig = config;
+    app = getApps().length > 0 ? getApp() : initializeApp(config);
     auth = getAuth(app);
-    db = firebaseConfig?.firestoreDatabaseId
-      ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+    db = config.firestoreDatabaseId
+      ? getFirestore(app, config.firestoreDatabaseId)
       : getFirestore(app);
-  } catch {
-    console.warn('Firebase initialization failed.');
+  } catch (err) {
+    console.error('Firebase initialization failed:', err);
     app = null;
     auth = null;
     db = null;
   }
 };
 
-export { app, auth, db };
+// Synchronously initialize if build-time key/config is already available
+applyFirebaseConfig(firebaseConfig);
+
+let initPromise: Promise<boolean> | null = null;
+
+export const initializeFirebase = async (): Promise<boolean> => {
+  if (auth && db) return true;
+  if (initPromise) return initPromise;
+
+  initPromise = (async () => {
+    try {
+      const localConfig = buildRuntimeFirebaseConfig();
+      if (localConfig) {
+        applyFirebaseConfig(localConfig);
+      } else if (typeof fetch !== 'undefined') {
+        const res = await fetch('/api/firebase-browser-config', { cache: 'no-store' });
+        if (res.ok) {
+          const data = (await res.json()) as { apiKey?: string };
+          const runtimeConfig = buildRuntimeFirebaseConfig(data?.apiKey);
+          applyFirebaseConfig(runtimeConfig);
+        }
+      }
+
+      if (db) {
+        try {
+          await getDocFromServer(doc(db, 'test', 'connection'));
+        } catch (error) {
+          if (error instanceof Error && error.message.includes('the client is offline')) {
+            console.error('Please check your Firebase configuration.');
+          }
+        }
+      }
+      return Boolean(auth);
+    } catch {
+      return Boolean(auth);
+    }
+  })();
+
+  return initPromise;
+};
 
 const provider = new GoogleAuthProvider();
 provider.setCustomParameters({
@@ -107,6 +146,9 @@ export const googleSignIn = async (): Promise<{
   user: FirebaseUser;
   accessToken: string | null;
 }> => {
+  if (!auth) {
+    await initializeFirebase();
+  }
   if (!auth) {
     const err = new Error('Google Sign-In popup is not configured in this build.');
     (err as { code?: string }).code = 'auth/configuration-missing';
