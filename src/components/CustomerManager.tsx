@@ -1,5 +1,13 @@
 import React, { useState } from 'react';
-import { Customer, DocumentInfo, ShippingMethod } from '../types';
+import {
+  Customer,
+  CustomerType,
+  CUSTOMER_TYPE_OPTIONS,
+  DocumentInfo,
+  ShippingMethod,
+  normalizeShippingMethod,
+  formatShippingMethod
+} from '../types';
 import { DocumentTemplate } from './DocumentTemplate';
 import {
   Users,
@@ -34,7 +42,7 @@ interface CustomerManagerProps {
   isModalSelect?: boolean;
   onIssueDocumentForCustomer?: (
     customer: Customer,
-    docType: 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT'
+    docType: 'QUOTATION' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT'
   ) => void;
   onOpenDocumentsTabForCustomer?: (customer: Customer) => void;
 }
@@ -51,7 +59,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
   onOpenDocumentsTabForCustomer
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
-  const [typeFilter, setTypeFilter] = useState<'ALL' | 'B2B_HORECA' | 'CORPORATE' | 'GENERAL'>('ALL');
+  const [typeFilter, setTypeFilter] = useState<'ALL' | CustomerType>('ALL');
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
 
@@ -63,7 +71,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
   const [formData, setFormData] = useState<{
     name: string;
     recipientName: string;
-    customerType: 'B2B_HORECA' | 'CORPORATE' | 'GENERAL';
+    customerType: CustomerType;
     defaultShippingMethod: ShippingMethod;
     taxId: string;
     phone: string;
@@ -74,7 +82,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
     name: '',
     recipientName: '',
     customerType: 'B2B_HORECA',
-    defaultShippingMethod: 'ส่งเอง',
+    defaultShippingMethod: 'แก่นกรีนส่งเอง',
     taxId: '',
     phone: '',
     email: '',
@@ -127,7 +135,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
       name: '',
       recipientName: '',
       customerType: 'B2B_HORECA',
-      defaultShippingMethod: 'ส่งเอง',
+      defaultShippingMethod: 'แก่นกรีนส่งเอง',
       taxId: '',
       phone: '',
       email: '',
@@ -143,7 +151,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
       name: customer.name || '',
       recipientName: customer.recipientName || '',
       customerType: customer.customerType || 'B2B_HORECA',
-      defaultShippingMethod: customer.defaultShippingMethod || 'ส่งเอง',
+      defaultShippingMethod: normalizeShippingMethod(customer.defaultShippingMethod),
       taxId: customer.taxId || '',
       phone: customer.phone || '',
       email: customer.email || '',
@@ -166,25 +174,23 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
     setShowAddModal(false);
   };
 
-  const getCustomerTypeLabel = (type?: 'B2B_HORECA' | 'CORPORATE' | 'GENERAL') => {
-    switch (type) {
-      case 'CORPORATE':
-        return 'นิติบุคคล / บริษัท';
-      case 'GENERAL':
-        return 'ลูกค้าทั่วไป / ครอบครัว';
-      default:
-        return 'HoReCa (โรงแรม & ร้านอาหาร)';
-    }
+  const getCustomerTypeLabel = (type?: CustomerType) => {
+    const matched = CUSTOMER_TYPE_OPTIONS.find(opt => opt.value === type);
+    return matched ? matched.shortLabel : 'HoReCa (โรงแรม & ร้านอาหาร)';
   };
 
   const getDocTypeLabel = (type: DocumentInfo['type']) => {
     switch (type) {
+      case 'QUOTATION':
+        return 'ใบเสนอราคา';
       case 'DELIVERY_NOTE':
         return 'ใบส่งของ';
       case 'BILLING_NOTE':
-        return 'ใบวางบิล';
+        return 'ใบแจ้งหนี้ / ใบวางบิล';
       case 'RECEIPT':
         return 'ใบเสร็จรับเงิน';
+      case 'PURCHASE_ORDER':
+        return 'ใบสั่งซื้อ/รับสินค้า';
     }
   };
 
@@ -269,36 +275,19 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
           >
             ทั้งหมด ({safeCustomers.length})
           </button>
-          <button
-            onClick={() => setTypeFilter('B2B_HORECA')}
-            className={`px-3.5 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors ${
-              typeFilter === 'B2B_HORECA'
-                ? 'bg-[#5A8F3E] text-white'
-                : 'bg-[#F7F5EF] text-[#6B665B] hover:text-[#23311D]'
-            }`}
-          >
-            โรงแรม & ร้านอาหาร (HoReCa)
-          </button>
-          <button
-            onClick={() => setTypeFilter('CORPORATE')}
-            className={`px-3.5 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors ${
-              typeFilter === 'CORPORATE'
-                ? 'bg-[#5A8F3E] text-white'
-                : 'bg-[#F7F5EF] text-[#6B665B] hover:text-[#23311D]'
-            }`}
-          >
-            นิติบุคคล / บริษัท
-          </button>
-          <button
-            onClick={() => setTypeFilter('GENERAL')}
-            className={`px-3.5 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors ${
-              typeFilter === 'GENERAL'
-                ? 'bg-[#5A8F3E] text-white'
-                : 'bg-[#F7F5EF] text-[#6B665B] hover:text-[#23311D]'
-            }`}
-          >
-            ลูกค้าทั่วไป / สมาชิกครอบครัว
-          </button>
+          {CUSTOMER_TYPE_OPTIONS.map(opt => (
+            <button
+              key={opt.value}
+              onClick={() => setTypeFilter(opt.value)}
+              className={`px-3.5 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors ${
+                typeFilter === opt.value
+                  ? 'bg-[#5A8F3E] text-white'
+                  : 'bg-[#F7F5EF] text-[#6B665B] hover:text-[#23311D]'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -375,7 +364,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
                         <span className="text-[10px] text-[#8B5E34] block">การจัดส่งหลัก</span>
                         <span className="font-medium text-[#5A8F3E] flex items-center gap-1 justify-end">
                           <Truck className="w-3 h-3" />
-                          <span>{c.defaultShippingMethod || 'ส่งเอง'}</span>
+                          <span>{formatShippingMethod(c.defaultShippingMethod)}</span>
                         </span>
                       </div>
                     </div>
@@ -528,13 +517,28 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
                 onClick={() => {
                   const cust = issueDocChoiceCustomer;
                   setIssueDocChoiceCustomer(null);
+                  if (onIssueDocumentForCustomer) onIssueDocumentForCustomer(cust, 'QUOTATION');
+                }}
+                className="w-full p-3.5 rounded-xl border border-[#E6E2D6] hover:border-[#5A8F3E] bg-[#FAF8F3] hover:bg-[#F7F5EF] flex items-center justify-between transition-colors text-left"
+              >
+                <div>
+                  <p className="font-bold text-[#263E1A] text-sm">1. ใบเสนอราคา (Quotation)</p>
+                  <p className="text-[11px] text-[#6B665B]">เสนอราคาสินค้าและเงื่อนไขการส่งมอบให้ลูกค้าพิจารณา</p>
+                </div>
+                <ExternalLink className="w-4 h-4 text-[#5A8F3E] shrink-0" />
+              </button>
+
+              <button
+                onClick={() => {
+                  const cust = issueDocChoiceCustomer;
+                  setIssueDocChoiceCustomer(null);
                   if (onIssueDocumentForCustomer) onIssueDocumentForCustomer(cust, 'DELIVERY_NOTE');
                 }}
                 className="w-full p-3.5 rounded-xl border border-[#E6E2D6] hover:border-[#5A8F3E] bg-[#FAF8F3] hover:bg-[#F7F5EF] flex items-center justify-between transition-colors text-left"
               >
                 <div>
-                  <p className="font-bold text-[#263E1A] text-sm">1. ใบส่งของ / ใบแจ้งหนี้ (Delivery Note)</p>
-                  <p className="text-[11px] text-[#6B665B]">สำหรับจัดส่งผักสด Cold Chain พร้อมให้ผู้รับสินค้าเซ็นรับมอบ</p>
+                  <p className="font-bold text-[#263E1A] text-sm">2. ใบส่งของ (Delivery Note)</p>
+                  <p className="text-[11px] text-[#6B665B]">สำหรับจัดส่งผักสดพร้อมให้ผู้รับสินค้าเซ็นรับมอบ</p>
                 </div>
                 <ExternalLink className="w-4 h-4 text-[#5A8F3E] shrink-0" />
               </button>
@@ -548,7 +552,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
                 className="w-full p-3.5 rounded-xl border border-[#E6E2D6] hover:border-[#5A8F3E] bg-[#FAF8F3] hover:bg-[#F7F5EF] flex items-center justify-between transition-colors text-left"
               >
                 <div>
-                  <p className="font-bold text-[#263E1A] text-sm">2. ใบวางบิล (Billing Note)</p>
+                  <p className="font-bold text-[#263E1A] text-sm">3. ใบแจ้งหนี้ / ใบวางบิล (Invoice / Billing Note)</p>
                   <p className="text-[11px] text-[#6B665B]">สำหรับเรียกเก็บเงินลูกค้าเครดิต โรงแรม ร้านอาหาร HoReCa</p>
                 </div>
                 <ExternalLink className="w-4 h-4 text-[#5A8F3E] shrink-0" />
@@ -563,8 +567,8 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
                 className="w-full p-3.5 rounded-xl border border-[#E6E2D6] hover:border-[#5A8F3E] bg-[#FAF8F3] hover:bg-[#F7F5EF] flex items-center justify-between transition-colors text-left"
               >
                 <div>
-                  <p className="font-bold text-[#263E1A] text-sm">3. ใบเสร็จรับเงิน / ใบกำกับภาษี (Receipt)</p>
-                  <p className="text-[11px] text-[#6B665B]">สำหรับยืนยันการรับชำระเงินพร้อมหัวบิล KAEN GREEN</p>
+                  <p className="font-bold text-[#263E1A] text-sm">4. ใบเสร็จรับเงิน / ใบกำกับภาษี (Receipt)</p>
+                  <p className="text-[11px] text-[#6B665B]">สำหรับยืนยันการรับชำระเงินพร้อมหัวบิลบริษัท ออร์แกนิก เวจจี ฮับ จำกัด</p>
                 </div>
                 <ExternalLink className="w-4 h-4 text-[#5A8F3E] shrink-0" />
               </button>
@@ -789,12 +793,14 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
                   <label className="block font-semibold text-[#23311D] mb-1">กลุ่มลูกค้า</label>
                   <select
                     value={formData.customerType}
-                    onChange={e => setFormData({ ...formData, customerType: e.target.value as any })}
+                    onChange={e => setFormData({ ...formData, customerType: e.target.value as CustomerType })}
                     className="w-full p-2.5 bg-[#F7F5EF] border border-[#E6E2D6] rounded-xl text-xs font-medium text-[#23311D]"
                   >
-                    <option value="B2B_HORECA">โรงแรม & ร้านอาหาร (HoReCa)</option>
-                    <option value="CORPORATE">นิติบุคคล / บริษัท</option>
-                    <option value="GENERAL">ลูกค้าทั่วไป / ครอบครัว</option>
+                    {CUSTOMER_TYPE_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -805,7 +811,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
                     onChange={e => setFormData({ ...formData, defaultShippingMethod: e.target.value as ShippingMethod })}
                     className="w-full p-2.5 bg-[#F7F5EF] border border-[#E6E2D6] rounded-xl text-xs font-medium text-[#23311D]"
                   >
-                    <option value="ส่งเอง">ส่งเอง (KAEN GREEN Cold Chain)</option>
+                    <option value="แก่นกรีนส่งเอง">แก่นกรีนส่งเอง</option>
                     <option value="ขนส่งเอกชน">ขนส่งเอกชน</option>
                     <option value="ลูกค้ารับเอง">ลูกค้ารับเอง</option>
                   </select>

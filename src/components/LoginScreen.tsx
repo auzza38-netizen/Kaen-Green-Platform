@@ -160,11 +160,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
           <div className="space-y-1">
             <h1 className="text-xl lg:text-2xl font-bold tracking-tight text-white">
-              ระบบบริหารคลังสินค้า POS และเอกสารการค้า KAEN GREEN
+              ระบบบริหารคลังสินค้า เอกสารการค้า และรายงานยอดขาย KAEN GREEN
             </h1>
             <p className="text-xs text-white/80 leading-relaxed">
-              จัดการสต็อคผักปลอดภัย Cold Chain เชื่อมโยงลูกค้า ผู้จัดส่งสินค้า (Supplier)
-              ออกเอกสารการค้า และซิงค์ข้อมูลสู่ Google Sheets อัตโนมัติ
+              จัดการสต็อคผักปลอดภัย เชื่อมโยงลูกค้า ผู้จัดส่งสินค้า (Supplier)
+              ออกใบส่งของ ใบแจ้งหนี้ ใบเสร็จรับเงิน และสรุปรายงานการขายสินค้า
             </p>
           </div>
         </div>

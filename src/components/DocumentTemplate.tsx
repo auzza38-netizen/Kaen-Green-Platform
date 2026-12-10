@@ -1,7 +1,6 @@
 import React from 'react';
-import { DocumentInfo } from '../types';
+import { DocumentInfo, formatShippingMethod } from '../types';
 import { thaiBahtText } from '../utils/thaiBaht';
-import { KaenGreenLogo } from './KaenGreenLogo';
 import { Truck, Building2, Phone, User, ArrowLeft, Home, Printer } from 'lucide-react';
 
 interface DocumentTemplateProps {
@@ -16,18 +15,21 @@ interface DocumentTemplateProps {
 
 export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
   document,
-  companyAddress = '123/45 ถนนมิตรภาพ ต.ในเมือง อ.เมือง จ.ขอนแก่น 40000',
-  companyTaxId = '0-4055-6600-123-4',
-  companyPhone = '082-369-2868, LINE: @kaengreen',
+  companyName = 'บริษัท ออร์แกนิก เวจจี ฮับ จำกัด',
+  companyAddress = '326 หมู่ที่ 1 (นอกเขต) ตําบลหนองโก อําเภอกระนวน จังหวัดขอนแก่น 40170',
+  companyTaxId = '0405567001327',
+  companyPhone = '082 369 2868',
   onBack,
   onGoHome
 }) => {
   const getDocTitleTH = () => {
     switch (document.type) {
+      case 'QUOTATION':
+        return 'ใบเสนอราคา (QUOTATION)';
       case 'DELIVERY_NOTE':
-        return 'ใบส่งของ / ใบแจ้งหนี้ (DELIVERY NOTE)';
+        return 'ใบส่งของ (DELIVERY NOTE)';
       case 'BILLING_NOTE':
-        return 'ใบวางบิล / ใบแจ้งชำระเงิน (BILLING NOTE)';
+        return 'ใบแจ้งหนี้ / ใบวางบิล (INVOICE / BILLING NOTE)';
       case 'RECEIPT':
         return 'ใบเสร็จรับเงิน / ใบกำกับภาษี (RECEIPT)';
       case 'PURCHASE_ORDER':
@@ -80,16 +82,29 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
 
       {/* Header section */}
       <div className="flex flex-col sm:flex-row justify-between items-start border-b-2 border-[#5A8F3E] pb-6 mb-6 gap-4">
-        <div>
-          <div className="mb-2">
-            <KaenGreenLogo size="lg" />
+        <div className="flex items-start gap-4">
+          <div className="w-20 h-20 shrink-0 rounded-xl overflow-hidden bg-white border border-[#E6E2D6] p-1 flex items-center justify-center">
+            <img
+              src="/assets/aistudio/______KAEN_GREEN_Official_b72d4a35.png"
+              alt="KAEN GREEN Official Logo"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-contain"
+            />
           </div>
-          <p className="text-xs text-[#6B665B] mt-1">{companyAddress}</p>
-          <p className="text-xs text-[#8B5E34] flex items-center gap-2 mt-0.5 font-mono tabular-nums">
-            <span>เลขผู้เสียภาษี: {companyTaxId}</span>
-            <span aria-hidden="true">·</span>
-            <span>โทร: {companyPhone}</span>
-          </p>
+          <div className="space-y-0.5">
+            <h2 className="text-base sm:text-lg font-bold text-[#263E1A] tracking-tight">
+              {companyName}
+            </h2>
+            <p className="text-xs text-[#23311D] leading-relaxed max-w-md">
+              {companyAddress}
+            </p>
+            <p className="text-xs text-[#8B5E34] font-mono tabular-nums">
+              เลขประจำตัวผู้เสียภาษี {companyTaxId}
+            </p>
+            <p className="text-xs text-[#8B5E34] font-mono tabular-nums">
+              โทร {companyPhone}
+            </p>
+          </div>
         </div>
 
         <div className="text-right sm:self-start w-full sm:w-auto">
@@ -159,22 +174,44 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
           </h3>
           <p className="flex justify-between">
             <span className="text-[#6B665B]">วิธีการจัดส่ง:</span>
-            <span className="font-semibold text-[#263E1A]">{document.shippingMethod || 'ส่งเอง Cold Chain'}</span>
+            <span className="font-semibold text-[#263E1A]">{formatShippingMethod(document.shippingMethod)}</span>
           </p>
           <p className="flex justify-between">
             <span className="text-[#6B665B]">สถานะจัดส่ง:</span>
             <span className="font-semibold text-[#5A8F3E]">
               {document.deliveryStatus === 'DELIVERED'
-                ? 'จัดส่งสำเร็จ'
+                ? 'ส่งสินค้าเรียบร้อยแล้ว'
                 : document.deliveryStatus === 'IN_TRANSIT'
                 ? 'กำลังจัดส่ง'
-                : 'กำลังเตรียมผักสด'}
+                : document.deliveryStatus === 'CANCELLED'
+                ? 'ยกเลิกรายการ'
+                : 'กำลังเตรียมสินค้า'}
             </span>
           </p>
+          {document.poReferenceNo && (
+            <p className="flex justify-between">
+              <span className="text-[#6B665B]">อ้างอิงใบ PO:</span>
+              <span className="font-mono font-semibold text-[#263E1A] tabular-nums">{document.poReferenceNo}</span>
+            </p>
+          )}
           {document.trackingNo && (
             <p className="flex justify-between">
               <span className="text-[#6B665B]">รหัสติดตาม:</span>
               <span className="font-mono font-semibold text-[#263E1A] tabular-nums">{document.trackingNo}</span>
+            </p>
+          )}
+          {document.deliveryStatus === 'DELIVERED' && document.deliveryRecipientSigned && (
+            <p className="flex justify-between">
+              <span className="text-[#6B665B]">ผู้รับมอบที่ลงชื่อ:</span>
+              <span className="font-semibold text-[#263E1A]">{document.deliveryRecipientSigned}</span>
+            </p>
+          )}
+          {document.deliveryStatus === 'DELIVERED' && document.deliveredAt && (
+            <p className="flex justify-between">
+              <span className="text-[#6B665B]">ยืนยันส่งสำเร็จเมื่อ:</span>
+              <span className="font-mono text-[#23311D] tabular-nums">
+                {new Date(document.deliveredAt).toLocaleString('th-TH')}
+              </span>
             </p>
           )}
           <p className="flex justify-between">
@@ -281,12 +318,14 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
         </div>
         <div>
           <div className="h-14 border-b border-dashed border-[#8B5E34]/40 mb-2"></div>
-          <p className="font-medium text-[#263E1A]">พนักงานจัดส่ง Cold Chain</p>
+          <p className="font-medium text-[#263E1A]">
+            {document.type === 'QUOTATION' ? 'ผู้จัดทำใบเสนอราคา' : 'ผู้จัดส่งสินค้า'}
+          </p>
           <p className="text-[10px] text-[#8B5E34] mt-1">วันที่ ...../...../..........</p>
         </div>
         <div>
           <div className="h-14 border-b border-dashed border-[#8B5E34]/40 mb-2"></div>
-          <p className="font-medium text-[#263E1A]">ผู้มีอำนาจลงนาม KAEN GREEN</p>
+          <p className="font-medium text-[#263E1A]">ผู้มีอำนาจลงนาม {companyName}</p>
           <p className="text-[10px] text-[#8B5E34] mt-1">วันที่ ...../...../..........</p>
         </div>
       </div>

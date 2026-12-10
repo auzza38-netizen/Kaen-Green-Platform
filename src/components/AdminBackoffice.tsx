@@ -29,15 +29,13 @@ interface AdminBackofficeProps {
 }
 
 const TAB_LABELS: { id: AppTabId; label: string; group: string }[] = [
-  { id: 'inventory', label: 'เช็คสต็อคสินค้า', group: 'คลังและขาย' },
-  { id: 'pos', label: 'ระบบขายหน้าร้าน POS', group: 'คลังและขาย' },
+  { id: 'inventory', label: 'เช็คสต็อคสินค้า', group: 'คลังสินค้า' },
   { id: 'customers', label: 'ลูกค้า / ผู้รับสินค้า', group: 'ลูกค้าและ Supplier' },
   { id: 'suppliers', label: 'ผู้จัดส่งสินค้า (Supplier)', group: 'ลูกค้าและ Supplier' },
-  { id: 'documents', label: 'เอกสารการค้า (DO/INV/REC/PO)', group: 'ลูกค้าและ Supplier' },
-  { id: 'delivery', label: 'ติดตามการจัดส่ง Cold Chain', group: 'ลูกค้าและ Supplier' },
-  { id: 'reports', label: 'รายงานเคลื่อนไหวและยอดขาย', group: 'รายงานและคลาวด์' },
+  { id: 'documents', label: 'เอกสารการค้า (QT/DO/INV/REC/PO)', group: 'ลูกค้าและ Supplier' },
+  { id: 'delivery_status', label: 'ติดตามส่งสินค้า (ใบส่งของ)', group: 'ลูกค้าและ Supplier' },
+  { id: 'reports', label: 'รายงานการขายและเคลื่อนไหวสต็อค', group: 'รายงานและคลาวด์' },
   { id: 'workspace', label: 'Google Sheets Sync', group: 'รายงานและคลาวด์' },
-  { id: 'ai', label: 'AI วิเคราะห์สต็อค', group: 'รายงานและคลาวด์' },
   { id: 'admin', label: 'ตั้งค่าระบบและผู้ใช้งาน', group: 'รายงานและคลาวด์' }
 ];
 
@@ -67,7 +65,7 @@ export const AdminBackoffice: React.FC<AdminBackofficeProps> = ({
     email: '',
     role: 'member' as 'admin' | 'member',
     phone: '',
-    department: 'แผนกคลังและจัดส่ง Cold Chain',
+    department: 'แผนกคลังสินค้าและเอกสารการค้า',
     approved: true,
     allowedTabs: DEFAULT_MEMBER_TABS as AppTabId[]
   });
@@ -449,7 +447,7 @@ export const AdminBackoffice: React.FC<AdminBackofficeProps> = ({
                   email: '',
                   role: 'member',
                   phone: '',
-                  department: 'แผนกคลังและจัดส่ง Cold Chain',
+                  department: 'แผนกคลังสินค้าและเอกสารการค้า',
                   approved: true,
                   allowedTabs: DEFAULT_MEMBER_TABS
                 });

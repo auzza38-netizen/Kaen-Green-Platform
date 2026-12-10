@@ -4,17 +4,47 @@ export const MASTER_ADMIN_EMAIL = 'auzza38@gmail.com';
 
 export type AppTabId =
   | 'inventory'
-  | 'pos'
   | 'customers'
   | 'suppliers'
   | 'documents'
-  | 'delivery'
+  | 'delivery_status'
   | 'reports'
   | 'workspace'
-  | 'ai'
   | 'admin';
 
-export type ShippingMethod = 'ส่งเอง' | 'ขนส่งเอกชน' | 'ลูกค้ารับเอง';
+export type ShippingMethod = 'แก่นกรีนส่งเอง' | 'ส่งเอง' | 'ขนส่งเอกชน' | 'ลูกค้ารับเอง';
+
+export const normalizeShippingMethod = (method?: ShippingMethod | string): ShippingMethod => {
+  if (!method || method === 'ส่งเอง') return 'แก่นกรีนส่งเอง';
+  if (method === 'ขนส่งเอกชน' || method === 'ลูกค้ารับเอง' || method === 'แก่นกรีนส่งเอง') {
+    return method;
+  }
+  return 'แก่นกรีนส่งเอง';
+};
+
+export const formatShippingMethod = (method?: ShippingMethod | string): string => {
+  if (!method || method === 'ส่งเอง') return 'แก่นกรีนส่งเอง';
+  return method;
+};
+
+export type CustomerType =
+  | 'B2B_HORECA'
+  | 'SUPERMARKET'
+  | 'CORPORATE'
+  | 'SCHOOL_HOSPITAL'
+  | 'WHOLESALE_MARKET'
+  | 'ONLINE_SUBSCRIPTION'
+  | 'GENERAL';
+
+export const CUSTOMER_TYPE_OPTIONS: { value: CustomerType; label: string; shortLabel: string }[] = [
+  { value: 'B2B_HORECA', label: 'โรงแรม & ร้านอาหาร (HoReCa)', shortLabel: 'HoReCa (โรงแรม & ร้านอาหาร)' },
+  { value: 'SUPERMARKET', label: 'ห้าง / มาร์ท (Supermarket / Modern Trade)', shortLabel: 'ห้าง / มาร์ท' },
+  { value: 'CORPORATE', label: 'นิติบุคคล / บริษัท / สำนักงาน', shortLabel: 'นิติบุคคล / บริษัท' },
+  { value: 'SCHOOL_HOSPITAL', label: 'โรงเรียน / โรงพยาบาล / หน่วยงาน', shortLabel: 'โรงเรียน / รพ. / หน่วยงาน' },
+  { value: 'WHOLESALE_MARKET', label: 'ตลาดค้าส่ง / ร้านค้าปลีกผักสด', shortLabel: 'ค้าส่ง / ร้านค้าปลีก' },
+  { value: 'ONLINE_SUBSCRIPTION', label: 'ลูกค้าออนไลน์ / สมาชิกรายสัปดาห์', shortLabel: 'ออนไลน์ / สมาชิกรายสัปดาห์' },
+  { value: 'GENERAL', label: 'ลูกค้าทั่วไป / ครอบครัว', shortLabel: 'ลูกค้าทั่วไป / ครอบครัว' }
+];
 
 export interface User {
   id: string;
@@ -38,7 +68,7 @@ export interface Customer {
   id: string;
   name: string; // ชื่อลูกค้า / บริษัท / ผู้รับสินค้า
   recipientName?: string; // ชื่อผู้รับสินค้า (กรณีแตกต่างจากชื่อสั่งซื้อ)
-  customerType?: 'B2B_HORECA' | 'CORPORATE' | 'GENERAL';
+  customerType?: CustomerType;
   defaultShippingMethod?: ShippingMethod;
   taxId?: string;
   phone?: string;
@@ -105,7 +135,7 @@ export interface CartItem {
 export interface DocumentInfo {
   id: string;
   documentNo: string; // e.g. INV-202607001, DO-202607001, REC-202607001, PO-202607001
-  type: 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'; // ใบส่งของ, ใบวางบิล, ใบเสร็จรับเงิน, ใบสั่งซื้อ/รับสินค้า (Supplier)
+  type: 'QUOTATION' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'; // ใบเสนอราคา, ใบส่งของ, ใบแจ้งหนี้/ใบวางบิล, ใบเสร็จรับเงิน, ใบสั่งซื้อ/รับสินค้า (Supplier)
   partyType?: 'CUSTOMER' | 'SUPPLIER';
   customerId?: string; // รหัสอ้างอิงเชื่อมโยงฐานข้อมูลลูกค้า/ผู้รับสินค้า
   supplierId?: string; // รหัสอ้างอิงเชื่อมโยงฐานข้อมูลผู้จัดส่งสินค้า (Supplier)
@@ -131,10 +161,37 @@ export interface DocumentInfo {
   deliveryStatus: DeliveryStatus;
   trackingNo?: string;
   deliveryCompany?: string;
+  deliveredAt?: string;
+  deliveredBy?: string;
+  deliveryRecipientSigned?: string;
+  deliveryNoteConfirm?: string;
+  poReferenceNo?: string;
   notes?: string;
   issuedBy: string;
   issuedAt: string; // ISO date
   dueDate?: string;
+}
+
+export interface ParsedPoOcrItem {
+  productId?: string;
+  productCode: string;
+  productName: string;
+  unit: string;
+  quantity: number;
+  unitPrice: number;
+  amount: number;
+}
+
+export interface ParsedPoOcrResult {
+  poNumber: string;
+  poDate?: string;
+  customerName: string;
+  recipientName?: string;
+  customerPhone?: string;
+  customerTaxId?: string;
+  customerAddress?: string;
+  notes?: string;
+  items: ParsedPoOcrItem[];
 }
 
 export interface AppNotification {

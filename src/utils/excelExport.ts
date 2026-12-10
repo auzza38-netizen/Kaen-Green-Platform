@@ -58,10 +58,12 @@ export function exportDocumentsToExcel(documents: DocumentInfo[], fileName = '�
     'ลำดับ': idx + 1,
     'เลขที่เอกสาร': doc.documentNo,
     'ประเภทเอกสาร':
-      doc.type === 'DELIVERY_NOTE'
+      doc.type === 'QUOTATION'
+        ? 'ใบเสนอราคา'
+        : doc.type === 'DELIVERY_NOTE'
         ? 'ใบส่งของ'
         : doc.type === 'BILLING_NOTE'
-        ? 'ใบวางบิล'
+        ? 'ใบแจ้งหนี้ / ใบวางบิล'
         : doc.type === 'PURCHASE_ORDER'
         ? 'ใบสั่งซื้อ / รับสินค้า (Supplier)'
         : 'ใบเสร็จรับเงิน',
@@ -82,5 +84,62 @@ export function exportDocumentsToExcel(documents: DocumentInfo[], fileName = '�
   const worksheet = XLSX.utils.json_to_sheet(data);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'สรุปเอกสารการขาย');
+  XLSX.writeFile(workbook, fileName);
+}
+
+export interface ProductSalesExportRow {
+  productCode: string;
+  productName: string;
+  category: string;
+  unit: string;
+  deliveryNoteQty: number;
+  invoiceQty: number;
+  receiptQty: number;
+  totalQty: number;
+  docCount: number;
+  totalRevenue: number;
+}
+
+/**
+ * Export Product Sales Report aggregated from Delivery Notes, Invoices, and Receipts
+ */
+export function exportProductSalesToExcel(
+  rows: ProductSalesExportRow[],
+  documents: DocumentInfo[],
+  fileName = 'รายงานการขายสินค้า.xlsx'
+) {
+  const summaryData = rows.map((r, idx) => ({
+    'ลำดับ': idx + 1,
+    'รหัสสินค้า': r.productCode,
+    'ชื่อสินค้า': r.productName,
+    'หมวดหมู่': r.category || '-',
+    'หน่วยนับ': r.unit,
+    'จำนวนจากใบส่งของ': r.deliveryNoteQty,
+    'จำนวนจากใบแจ้งหนี้': r.invoiceQty,
+    'จำนวนจากใบเสร็จรับเงิน': r.receiptQty,
+    'รวมจำนวนสินค้าที่ขาย': r.totalQty,
+    'จำนวนเอกสารอ้างอิง (ฉบับ)': r.docCount,
+    'ยอดขายรวม (บาท)': r.totalRevenue
+  }));
+
+  const docData = documents.map((doc, idx) => ({
+    'ลำดับ': idx + 1,
+    'เลขที่เอกสาร': doc.documentNo,
+    'ประเภทเอกสาร':
+      doc.type === 'DELIVERY_NOTE'
+        ? 'ใบส่งของ'
+        : doc.type === 'BILLING_NOTE'
+        ? 'ใบแจ้งหนี้ / ใบวางบิล'
+        : 'ใบเสร็จรับเงิน',
+    'วันที่ออก': new Date(doc.issuedAt).toLocaleDateString('th-TH'),
+    'ลูกค้า / ผู้รับสินค้า': doc.customerName,
+    'รายการสินค้า': doc.items.map(i => `${i.productName} x${i.quantity}`).join(', '),
+    'จำนวนสินค้ารวม': doc.items.reduce((acc, i) => acc + i.quantity, 0),
+    'ยอดสุทธิ (บาท)': doc.totalAmount
+  }));
+
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(summaryData), 'สรุปยอดขายรายสินค้า');
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(docData), 'รายละเอียดเอกสารขาย');
   XLSX.writeFile(workbook, fileName);
 }

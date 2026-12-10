@@ -13,15 +13,13 @@ import {
 } from './types';
 import { Header } from './components/Header';
 import { InventoryView } from './components/InventoryView';
-import { PosView } from './components/PosView';
 import { DocumentManager } from './components/DocumentManager';
+import { DeliveryStatusTracker } from './components/DeliveryStatusTracker';
 import { CustomerManager } from './components/CustomerManager';
 import { SupplierManager } from './components/SupplierManager';
 import { ReportsView } from './components/ReportsView';
-import { DeliveryTracker } from './components/DeliveryTracker';
 import { AdminBackoffice } from './components/AdminBackoffice';
 import { GoogleDriveSync } from './components/GoogleDriveSync';
-import { GeminiAssistant } from './components/GeminiAssistant';
 import { ScannerModal } from './components/ScannerModal';
 import { LoginModal } from './components/LoginModal';
 import { LoginScreen } from './components/LoginScreen';
@@ -40,22 +38,18 @@ import {
 } from './mockData';
 import {
   Package,
-  ShoppingCart,
   FileText,
   Users,
   Factory,
-  Truck,
   BarChart3,
   ShieldAlert,
   Sparkles,
-  Bot,
   Clock,
   Phone,
   MapPin,
-  Eye,
   X,
   CheckCircle2,
-  Leaf
+  ClipboardCheck
 } from 'lucide-react';
 
 export const App: React.FC = () => {
@@ -72,7 +66,6 @@ export const App: React.FC = () => {
   const [customers, setCustomers] = useState<Customer[]>(INITIAL_CUSTOMERS);
   const [suppliers, setSuppliers] = useState<Supplier[]>(INITIAL_SUPPLIERS);
   const [loginModalOpen, setLoginModalOpen] = useState<boolean>(false);
-  const [brandBoardModalOpen, setBrandBoardModalOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const [logs, setLogs] = useState<{ id: string; action: string; user: string; details: string; timestamp: string }[]>([]);
@@ -312,20 +305,46 @@ export const App: React.FC = () => {
     docId: string,
     status: DeliveryStatus,
     trackingNo?: string,
-    company?: string
+    company?: string,
+    confirmExtra?: {
+      deliveredAt?: string;
+      deliveryRecipientSigned?: string;
+      deliveryNoteConfirm?: string;
+    }
   ) => {
+    const deliveredAtVal =
+      status === 'DELIVERED' ? confirmExtra?.deliveredAt || new Date().toISOString() : undefined;
+    const deliveredByVal = status === 'DELIVERED' ? currentUser.name : undefined;
+
     const next = documents.map(d => {
       if (d.id === docId) {
         return {
           ...d,
           deliveryStatus: status,
           trackingNo: trackingNo || d.trackingNo,
-          deliveryCompany: company || d.deliveryCompany
+          deliveryCompany: company || d.deliveryCompany,
+          ...(status === 'DELIVERED'
+            ? {
+                deliveredAt: deliveredAtVal,
+                deliveredBy: deliveredByVal,
+                deliveryRecipientSigned:
+                  confirmExtra?.deliveryRecipientSigned || d.deliveryRecipientSigned,
+                deliveryNoteConfirm:
+                  confirmExtra?.deliveryNoteConfirm || d.deliveryNoteConfirm
+              }
+            : {})
         };
       }
       return d;
     });
     setDocuments(next);
+    const updatedDoc = next.find(d => d.id === docId);
+    if (status === 'DELIVERED') {
+      showToast(`ยืนยันส่งสินค้าเรียบร้อยแล้ว: ${updatedDoc?.documentNo || ''}`);
+    } else {
+      showToast(`อัปเดตสถานะจัดส่ง ${updatedDoc?.documentNo || ''} เรียบร้อย`);
+    }
+
     try {
       await fetch('/api/documents/status', {
         method: 'POST',
@@ -335,6 +354,9 @@ export const App: React.FC = () => {
           status,
           trackingNo,
           deliveryCompany: company,
+          deliveredAt: deliveredAtVal,
+          deliveryRecipientSigned: confirmExtra?.deliveryRecipientSigned,
+          deliveryNoteConfirm: confirmExtra?.deliveryNoteConfirm,
           operatorName: currentUser.name
         })
       });
@@ -417,13 +439,13 @@ export const App: React.FC = () => {
   // Cross-linking state CustomerManager / SupplierManager -> DocumentManager
   const [initialCustomerForDoc, setInitialCustomerForDoc] = useState<{
     customer: Customer;
-    docType: 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT';
+    docType: 'QUOTATION' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT';
   } | null>(null);
   const [initialFilterCustomerId, setInitialFilterCustomerId] = useState<string | null>(null);
 
   const [initialSupplierForDoc, setInitialSupplierForDoc] = useState<{
     supplier: Supplier;
-    docType: 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER';
+    docType: 'QUOTATION' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER';
   } | null>(null);
   const [initialFilterSupplierId, setInitialFilterSupplierId] = useState<string | null>(null);
 
@@ -536,16 +558,18 @@ export const App: React.FC = () => {
   };
 
   const lowStockCount = (products || []).filter(p => p.quantity <= p.minQuantity).length;
+  const pendingDeliveryNotesCount = (documents || []).filter(
+    d => d.type === 'DELIVERY_NOTE' && d.deliveryStatus !== 'DELIVERED' && d.deliveryStatus !== 'CANCELLED'
+  ).length;
 
   const sidebarGroups: {
     groupLabel: string;
     items: { id: AppTabId; label: string; icon: any; count?: number }[];
   }[] = [
     {
-      groupLabel: 'คลังสินค้าและงานขาย',
+      groupLabel: 'คลังสินค้า',
       items: [
-        { id: 'inventory' as AppTabId, label: 'เช็คสต็อคสินค้า', icon: Package, count: products.length },
-        { id: 'pos' as AppTabId, label: 'ระบบขายหน้าร้าน POS', icon: ShoppingCart }
+        { id: 'inventory' as AppTabId, label: 'เช็คสต็อคสินค้า', icon: Package, count: products.length }
       ].filter(item => canAccessTab(currentUser, item.id))
     },
     {
@@ -553,16 +577,20 @@ export const App: React.FC = () => {
       items: [
         { id: 'customers' as AppTabId, label: 'ลูกค้า / ผู้รับสินค้า', icon: Users, count: customers.length },
         { id: 'suppliers' as AppTabId, label: 'ผู้จัดส่งสินค้า (Supplier)', icon: Factory, count: suppliers.length },
-        { id: 'documents' as AppTabId, label: 'เอกสารการค้า (DO/INV/PO)', icon: FileText, count: documents.length },
-        { id: 'delivery' as AppTabId, label: 'ติดตามการจัดส่ง Cold Chain', icon: Truck }
+        { id: 'documents' as AppTabId, label: 'เอกสารการค้า (QT/DO/INV/REC/PO)', icon: FileText, count: documents.length },
+        {
+          id: 'delivery_status' as AppTabId,
+          label: 'ติดตามส่งสินค้า (ใบส่งของ)',
+          icon: ClipboardCheck,
+          count: pendingDeliveryNotesCount
+        }
       ].filter(item => canAccessTab(currentUser, item.id))
     },
     {
-      groupLabel: 'วิเคราะห์และระบบคลาวด์',
+      groupLabel: 'รายงานและระบบคลาวด์',
       items: [
-        { id: 'reports' as AppTabId, label: 'รายงานเคลื่อนไหวและยอดขาย', icon: BarChart3 },
+        { id: 'reports' as AppTabId, label: 'รายงานการขายและสต็อค', icon: BarChart3 },
         { id: 'workspace' as AppTabId, label: 'Google Sheets (auzza38)', icon: Sparkles },
-        { id: 'ai' as AppTabId, label: 'AI ช่วยวิเคราะห์สต็อค', icon: Bot },
         { id: 'admin' as AppTabId, label: 'จัดการระบบและสิทธิ์ Gmail', icon: ShieldAlert }
       ].filter(item => canAccessTab(currentUser, item.id))
     }
@@ -572,22 +600,18 @@ export const App: React.FC = () => {
     switch (activeTab) {
       case 'inventory':
         return { title: 'คลังสินค้าและสต็อคผักปลอดภัย', subtitle: 'จัดการสต็อคสินค้า ปรับ/เติมสต็อค และตรวจสอบสินค้าใกล้หมดแบบเรียลไทม์' };
-      case 'pos':
-        return { title: 'ระบบขายหน้าร้าน (Point of Sale)', subtitle: 'คิดเงินรวดเร็ว สแกนบาร์โค้ด เชื่อมโยงข้อมูลลูกค้า และพิมพ์ใบเสร็จทันที' };
       case 'documents':
-        return { title: 'เอกสารการค้า (ใบส่งของ · ใบวางบิล · ใบเสร็จ · PO)', subtitle: 'ออกเอกสารการค้าโดยดึงข้อมูลลูกค้า/ผู้รับสินค้า และผู้จัดส่งสินค้า (Supplier) อัตโนมัติ' };
+        return { title: 'เอกสารการค้า (ใบเสนอราคา · ใบส่งของ · ใบแจ้งหนี้ · ใบเสร็จ · PO OCR)', subtitle: 'อ่านใบ PO ด้วย OCR เพื่อเชื่อมข้อมูลไปสร้างใบส่งสินค้า และออกเอกสารการค้าทุกประเภท' };
+      case 'delivery_status':
+        return { title: 'ติดตามสถานะการส่งสินค้า (ตามใบส่งของ)', subtitle: 'ตรวจสอบใบส่งสินค้าทุกบิล บันทึกชื่อผู้รับมอบ และยืนยันว่าส่งสินค้าเรียบร้อยแล้ว' };
       case 'customers':
         return { title: 'ลูกค้า / ผู้รับสินค้า (เชื่อมโยงเอกสารการค้า)', subtitle: 'จัดการข้อมูลลูกค้า ผู้รับมอบสินค้า ที่อยู่จัดส่ง และออกเอกสารการค้าได้ทันที' };
       case 'suppliers':
         return { title: 'ผู้จัดส่งสินค้า (Supplier) & เอกสารคู่ค้า', subtitle: 'จัดการข้อมูลผู้จัดส่งสินค้า ที่อยู่จัดส่ง และออกเอกสารการค้าได้ทันที' };
-      case 'delivery':
-        return { title: 'ติดตามสถานะการจัดส่ง (Cold Chain Logistics)', subtitle: 'ตรวจสอบสถานะการเตรียมผักสดและการขนส่งควบคุมอุณหภูมิถึงมือลูกค้า' };
       case 'reports':
-        return { title: 'รายงานการเคลื่อนไหวและสรุปยอดขาย', subtitle: 'วิเคราะห์ยอดรับเข้า เบิกออก และสินค้าขายดีแยกตามรายสัปดาห์ เดือน และปี' };
+        return { title: 'รายงานการขายสินค้าและเคลื่อนไหวสต็อค', subtitle: 'สรุปยอดขายและจำนวนสินค้าจากใบส่งของ ใบแจ้งหนี้ และใบเสร็จรับเงิน พร้อมประวัติรับเข้า-เบิกออก' };
       case 'workspace':
         return { title: 'เชื่อมต่อ Google Sheets คลังสินค้าหลัก', subtitle: 'ซิงค์และส่งออกตารางสต็อคไปยังบัญชี auzza38@gmail.com' };
-      case 'ai':
-        return { title: 'ผู้ช่วย AI วิเคราะห์สต็อคและแผนการสั่งซื้อ', subtitle: 'ถาม-ตอบและวิเคราะห์ข้อมูลคลังสินค้าอัจฉริยะด้วย Gemini' };
       case 'admin':
         return { title: 'ตั้งค่าระบบและจัดการสิทธิ์ Gmail (Master Admin)', subtitle: `จัดการสิทธิ์เข้าใช้งานเมนู อนุมัติ ระงับ และสำรองข้อมูลโดย ${MASTER_ADMIN_EMAIL}` };
     }
@@ -641,7 +665,6 @@ export const App: React.FC = () => {
               notifications={notifications}
               onOpenScanner={() => setScannerOpen(true)}
               lowStockCount={lowStockCount}
-              onOpenBrandBoard={() => setBrandBoardModalOpen(true)}
               isFrame16x9={isFrame16x9}
               onToggleFrame16x9={() => setIsFrame16x9(prev => !prev)}
             />
@@ -705,30 +728,6 @@ export const App: React.FC = () => {
                     </div>
                   ))}
                 </div>
-
-                {/* KAEN GREEN Brand Concept & Packaging Preview Card */}
-                <div className="pt-3 border-t border-[#E6E2D6] mt-auto">
-                  <div
-                    onClick={() => setBrandBoardModalOpen(true)}
-                    className="group cursor-pointer rounded-xl bg-[#F7F5EF] border border-[#E6E2D6] p-2 space-y-1.5 hover:border-[#5A8F3E] transition-colors"
-                  >
-                    <div className="aspect-video rounded-lg overflow-hidden bg-white border border-[#E6E2D6] relative">
-                      <img
-                        src="/assets/aistudio/ChatGPT_Image_25__._._2569_17_08_27_d8eb9991.png"
-                        alt="KAEN GREEN Brand Concept & Packaging"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                    </div>
-                    <div className="flex items-center justify-between px-0.5">
-                      <div>
-                        <p className="text-[11px] font-semibold text-[#263E1A]">Brand Identity & Pack</p>
-                        <p className="text-[10px] text-[#8B5E34]">ดูบอร์ดแบรนด์และบรรจุภัณฑ์</p>
-                      </div>
-                      <Eye className="w-3.5 h-3.5 text-[#5A8F3E]" />
-                    </div>
-                  </div>
-                </div>
               </aside>
 
               {/* Main Content Viewport */}
@@ -754,16 +753,6 @@ export const App: React.FC = () => {
                       {activeHeaderInfo.subtitle}
                     </p>
                   </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      onClick={() => setBrandBoardModalOpen(true)}
-                      className="px-3 py-1.5 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#263E1A] border border-[#E6E2D6] rounded-xl text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                    >
-                      <Leaf className="w-3.5 h-3.5 text-[#5A8F3E]" />
-                      <span>ข้อมูลแบรนด์ & แพ็กเกจจิ้ง</span>
-                    </button>
-                  </div>
                 </div>
 
                 {/* Active View Module */}
@@ -775,17 +764,6 @@ export const App: React.FC = () => {
                     onDeleteProduct={handleDeleteProduct}
                     onOpenScanner={() => setScannerOpen(true)}
                     currentUser={currentUser}
-                  />
-                )}
-
-                {activeTab === 'pos' && (
-                  <PosView
-                    products={products}
-                    customers={customers}
-                    onCompleteSale={handleCompleteSale}
-                    onOpenScanner={() => setScannerOpen(true)}
-                    currentUser={currentUser}
-                    onGoToHome={() => setActiveTab('inventory')}
                   />
                 )}
 
@@ -810,6 +788,14 @@ export const App: React.FC = () => {
                     onClearFilterSupplierId={() => setInitialFilterSupplierId(null)}
                     onNavigateToCustomers={() => setActiveTab('customers')}
                     onNavigateToSuppliers={() => setActiveTab('suppliers')}
+                  />
+                )}
+
+                {activeTab === 'delivery_status' && (
+                  <DeliveryStatusTracker
+                    documents={documents}
+                    currentUser={currentUser}
+                    onUpdateDeliveryStatus={handleUpdateDeliveryStatus}
                   />
                 )}
 
@@ -857,13 +843,6 @@ export const App: React.FC = () => {
                   />
                 )}
 
-                {activeTab === 'delivery' && (
-                  <DeliveryTracker
-                    documents={documents}
-                    onUpdateDeliveryStatus={handleUpdateDeliveryStatus}
-                  />
-                )}
-
                 {activeTab === 'admin' && (
                   <AdminBackoffice
                     users={users}
@@ -887,8 +866,6 @@ export const App: React.FC = () => {
                     currentUserEmail={currentUser.email}
                   />
                 )}
-
-                {activeTab === 'ai' && <GeminiAssistant />}
               </main>
             </div>
 
@@ -922,79 +899,6 @@ export const App: React.FC = () => {
           </>
         )}
       </div>
-
-      {/* Brand Concept & Packaging Modal */}
-      {brandBoardModalOpen && (
-        <div className="fixed inset-0 z-50 bg-[#23311D]/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-[#F7F5EF] rounded-2xl max-w-5xl w-full p-5 sm:p-6 shadow-2xl border border-[#E6E2D6] my-8 space-y-5">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E6E2D6]">
-              <div className="flex items-center gap-3">
-                <KaenGreenLogo size="sm" showSubtitle={false} />
-                <span className="text-xs text-[#8B5E34]">
-                  · บอร์ดอัตลักษณ์แบรนด์ แพ็กเกจจิ้ง และมาตรฐานผักปลอดภัยจากไทขอนแก่น
-                </span>
-              </div>
-              <button
-                onClick={() => setBrandBoardModalOpen(false)}
-                className="p-1.5 rounded-lg bg-white hover:bg-[#EFECE2] text-[#23311D] border border-[#E6E2D6] transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="rounded-xl overflow-hidden border border-[#E6E2D6] bg-white">
-              <img
-                src="/assets/aistudio/ChatGPT_Image_25__._._2569_17_08_27_d8eb9991.png"
-                alt="KAEN GREEN Brand Identity & Packaging Variants"
-                referrerPolicy="no-referrer"
-                className="w-full h-auto object-contain"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-              <div className="bg-white p-4 rounded-xl border border-[#E6E2D6] space-y-2">
-                <p className="font-semibold text-[#263E1A]">โทนสีประจำแบรนด์ (Brand Palette)</p>
-                <div className="flex items-center gap-2 pt-1">
-                  <div className="flex-1 text-center">
-                    <div className="h-7 rounded-md bg-[#5A8F3E] mb-1" />
-                    <span className="font-mono text-[10px] text-[#6B665B]">#5A8F3E</span>
-                  </div>
-                  <div className="flex-1 text-center">
-                    <div className="h-7 rounded-md bg-[#77BF6E] mb-1" />
-                    <span className="font-mono text-[10px] text-[#6B665B]">#77BF6E</span>
-                  </div>
-                  <div className="flex-1 text-center">
-                    <div className="h-7 rounded-md bg-[#F2C94C] mb-1" />
-                    <span className="font-mono text-[10px] text-[#6B665B]">#F2C94C</span>
-                  </div>
-                  <div className="flex-1 text-center">
-                    <div className="h-7 rounded-md bg-[#8B5E34] mb-1" />
-                    <span className="font-mono text-[10px] text-[#6B665B]">#8B5E34</span>
-                  </div>
-                  <div className="flex-1 text-center">
-                    <div className="h-7 rounded-md bg-[#F7F5EF] border border-[#E6E2D6] mb-1" />
-                    <span className="font-mono text-[10px] text-[#6B665B]">#F7F5EF</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="bg-white p-4 rounded-xl border border-[#E6E2D6] space-y-1.5">
-                <p className="font-semibold text-[#263E1A]">รูปแบบบรรจุภัณฑ์ (Packaging Variants)</p>
-                <p className="text-[#6B665B]">
-                  Salad Mix Bag (150 g.) · Premium Pack (100–250 g.) · Herb Cup (50 g.) · Family Box (500 g.) · B2B Solution Box (HoReCa)
-                </p>
-              </div>
-
-              <div className="bg-white p-4 rounded-xl border border-[#E6E2D6] space-y-1.5">
-                <p className="font-semibold text-[#263E1A]">กลุ่มลูกค้าและมาตรฐาน (Certified & Trusted)</p>
-                <p className="text-[#6B665B]">
-                  โรงแรม & ร้านอาหาร (Ad Lib Khon Kaen / HoReCa) · พนักงานออฟฟิศ · คุณแม่และครอบครัว · มาตรฐาน GAP, Q, Organic Thailand
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Login Switcher Modal */}
       <LoginModal

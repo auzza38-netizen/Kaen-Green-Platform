@@ -12,17 +12,15 @@ import {
   LogIn,
   LogOut,
   Package,
-  ShoppingCart,
   FileText,
   Users,
   Factory,
-  Truck,
   BarChart3,
   ShieldAlert,
   Sparkles,
-  Bot,
   Maximize2,
-  Minimize2
+  Minimize2,
+  ClipboardCheck
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -36,7 +34,6 @@ interface HeaderProps {
   notifications?: AppNotification[];
   onOpenScanner?: () => void;
   lowStockCount?: number;
-  onOpenBrandBoard?: () => void;
   isFrame16x9?: boolean;
   onToggleFrame16x9?: () => void;
 }
@@ -52,7 +49,6 @@ export const Header: React.FC<HeaderProps> = ({
   notifications = [],
   onOpenScanner = () => {},
   lowStockCount = 0,
-  onOpenBrandBoard,
   isFrame16x9 = true,
   onToggleFrame16x9
 }) => {
@@ -79,24 +75,22 @@ export const Header: React.FC<HeaderProps> = ({
   // Primary top nav links
   const primaryNavLinks: { id: AppTabId; label: string }[] = [
     { id: 'inventory', label: 'คลังสินค้า' },
-    { id: 'pos', label: 'ขายหน้าร้าน POS' },
     { id: 'customers', label: 'ลูกค้า' },
     { id: 'suppliers', label: 'Supplier' },
     { id: 'documents', label: 'เอกสารการค้า' },
-    { id: 'reports', label: 'รายงาน' }
+    { id: 'delivery_status', label: 'ติดตามส่งสินค้า' },
+    { id: 'reports', label: 'รายงานยอดขาย' }
   ].filter(link => canAccess(link.id as AppTabId)) as { id: AppTabId; label: string }[];
 
   // Full menu list for mobile drawer
   const allMenuItems = [
     { id: 'inventory' as AppTabId, label: 'คลังสินค้าและสต็อค', icon: Package },
-    { id: 'pos' as AppTabId, label: 'ขายหน้าร้าน (POS)', icon: ShoppingCart },
-    { id: 'customers' as AppTabId, label: 'ลูกค้า / ผู้รับสินค้า (HoReCa)', icon: Users },
+    { id: 'customers' as AppTabId, label: 'ลูกค้า / ผู้รับสินค้า', icon: Users },
     { id: 'suppliers' as AppTabId, label: 'ผู้จัดส่งสินค้า (Supplier)', icon: Factory },
-    { id: 'documents' as AppTabId, label: 'เอกสาร / ใบส่งของ / ใบเสร็จ / PO', icon: FileText },
-    { id: 'delivery' as AppTabId, label: 'ติดตามการจัดส่ง Cold Chain', icon: Truck },
-    { id: 'reports' as AppTabId, label: 'รายงานเคลื่อนไหวและยอดขาย', icon: BarChart3 },
+    { id: 'documents' as AppTabId, label: 'เอกสาร / PO OCR / ใบส่งของ / ใบแจ้งหนี้ / ใบเสร็จ', icon: FileText },
+    { id: 'delivery_status' as AppTabId, label: 'ติดตามส่งสินค้า (ใบส่งของ)', icon: ClipboardCheck },
+    { id: 'reports' as AppTabId, label: 'รายงานการขายและเคลื่อนไหวสต็อค', icon: BarChart3 },
     { id: 'workspace' as AppTabId, label: 'ซิงค์ Google Sheets (auzza38)', icon: Sparkles },
-    { id: 'ai' as AppTabId, label: 'วิเคราะห์สต็อคด้วย AI', icon: Bot },
     { id: 'admin' as AppTabId, label: 'ตั้งค่าระบบและสิทธิ์ Gmail', icon: ShieldAlert }
   ].filter(item => canAccess(item.id));
 
@@ -355,18 +349,6 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
               );
             })}
-            {onOpenBrandBoard && (
-              <button
-                onClick={() => {
-                  onOpenBrandBoard();
-                  setMobileMenuOpen(false);
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-left text-[#8B5E34] bg-[#F7F5EF] hover:bg-[#EFECE2] mt-2"
-              >
-                <Sparkles className="w-4 h-4 text-[#5A8F3E]" />
-                <span>ดูบอร์ดแบรนด์ & แพ็กเกจจิ้ง KAEN GREEN</span>
-              </button>
-            )}
           </div>
         )}
       </div>

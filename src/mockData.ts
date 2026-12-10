@@ -2,24 +2,21 @@ import { Product, StockMovement, DocumentInfo, User, AppNotification, Customer, 
 
 export const ALL_TABS: AppTabId[] = [
   'inventory',
-  'pos',
   'customers',
   'suppliers',
   'documents',
-  'delivery',
+  'delivery_status',
   'reports',
   'workspace',
-  'ai',
   'admin'
 ];
 
 export const DEFAULT_MEMBER_TABS: AppTabId[] = [
   'inventory',
-  'pos',
   'customers',
   'suppliers',
   'documents',
-  'delivery',
+  'delivery_status',
   'reports'
 ];
 

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Supplier, DocumentInfo, ShippingMethod } from '../types';
+import { Supplier, DocumentInfo, ShippingMethod, normalizeShippingMethod, formatShippingMethod } from '../types';
 import { DocumentTemplate } from './DocumentTemplate';
 import {
   Factory,
@@ -30,7 +30,7 @@ interface SupplierManagerProps {
   onDeleteSupplier: (id: string) => void;
   onIssueDocumentForSupplier?: (
     supplier: Supplier,
-    docType: 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'
+    docType: 'QUOTATION' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'
   ) => void;
   onOpenDocumentsTabForSupplier?: (supplier: Supplier) => void;
 }
@@ -67,7 +67,7 @@ export const SupplierManager: React.FC<SupplierManagerProps> = ({
     name: '',
     contactName: '',
     supplierType: 'FARM_GAP',
-    defaultShippingMethod: 'ส่งเอง',
+    defaultShippingMethod: 'แก่นกรีนส่งเอง',
     taxId: '',
     phone: '',
     email: '',
@@ -116,7 +116,7 @@ export const SupplierManager: React.FC<SupplierManagerProps> = ({
       name: '',
       contactName: '',
       supplierType: 'FARM_GAP',
-      defaultShippingMethod: 'ส่งเอง',
+      defaultShippingMethod: 'แก่นกรีนส่งเอง',
       taxId: '',
       phone: '',
       email: '',
@@ -132,7 +132,7 @@ export const SupplierManager: React.FC<SupplierManagerProps> = ({
       name: supplier.name || '',
       contactName: supplier.contactName || '',
       supplierType: supplier.supplierType || 'FARM_GAP',
-      defaultShippingMethod: supplier.defaultShippingMethod || 'ส่งเอง',
+      defaultShippingMethod: normalizeShippingMethod(supplier.defaultShippingMethod),
       taxId: supplier.taxId || '',
       phone: supplier.phone || '',
       email: supplier.email || '',
@@ -169,10 +169,12 @@ export const SupplierManager: React.FC<SupplierManagerProps> = ({
 
   const getDocTypeLabel = (type: DocumentInfo['type']) => {
     switch (type) {
+      case 'QUOTATION':
+        return 'ใบเสนอราคา';
       case 'DELIVERY_NOTE':
         return 'ใบส่งของ';
       case 'BILLING_NOTE':
-        return 'ใบวางบิล';
+        return 'ใบแจ้งหนี้ / ใบวางบิล';
       case 'PURCHASE_ORDER':
         return 'ใบสั่งซื้อ/รับสินค้า';
       case 'RECEIPT':
@@ -370,7 +372,7 @@ export const SupplierManager: React.FC<SupplierManagerProps> = ({
                         <span className="text-[10px] text-[#8B5E34] block">การขนส่ง</span>
                         <span className="font-medium text-[#5A8F3E] flex items-center gap-1 justify-end">
                           <Truck className="w-3 h-3" />
-                          <span>{s.defaultShippingMethod || 'ส่งเอง'}</span>
+                          <span>{formatShippingMethod(s.defaultShippingMethod)}</span>
                         </span>
                       </div>
                     </div>
@@ -553,6 +555,20 @@ export const SupplierManager: React.FC<SupplierManagerProps> = ({
                 <div>
                   <p className="font-bold text-[#263E1A] text-sm">4. ใบเสร็จรับเงิน / ใบสำคัญรับ (Receipt)</p>
                   <p className="text-[11px] text-[#6B665B]">ออกใบเสร็จรับเงิน/รับมอบเอกสารคู่ค้า KAEN GREEN</p>
+                </div>
+                <ExternalLink className="w-4 h-4 text-[#5A8F3E] shrink-0" />
+              </button>
+              <button
+                onClick={() => {
+                  const sup = issueDocChoiceSupplier;
+                  setIssueDocChoiceSupplier(null);
+                  if (onIssueDocumentForSupplier) onIssueDocumentForSupplier(sup, 'QUOTATION');
+                }}
+                className="w-full p-3 rounded-xl border border-[#E6E2D6] hover:border-[#5A8F3E] bg-[#FAF8F3] hover:bg-[#F7F5EF] flex items-center justify-between transition-colors text-left"
+              >
+                <div>
+                  <p className="font-bold text-[#263E1A] text-sm">5. ใบเสนอราคา (Quotation)</p>
+                  <p className="text-[11px] text-[#6B665B]">บันทึกใบเสนอราคาคู่ค้าพร้อมหัวเอกสารบริษัท</p>
                 </div>
                 <ExternalLink className="w-4 h-4 text-[#5A8F3E] shrink-0" />
               </button>
@@ -794,7 +810,7 @@ export const SupplierManager: React.FC<SupplierManagerProps> = ({
                     onChange={e => setFormData({ ...formData, defaultShippingMethod: e.target.value as ShippingMethod })}
                     className="w-full p-2.5 bg-[#F7F5EF] border border-[#E6E2D6] rounded-xl text-xs font-medium text-[#23311D]"
                   >
-                    <option value="ส่งเอง">ส่งเอง (KAEN GREEN Cold Chain)</option>
+                    <option value="แก่นกรีนส่งเอง">แก่นกรีนส่งเอง</option>
                     <option value="ขนส่งเอกชน">ขนส่งเอกชน</option>
                     <option value="ลูกค้ารับเอง">รับเองหน้าฟาร์ม / คลัง</option>
                   </select>

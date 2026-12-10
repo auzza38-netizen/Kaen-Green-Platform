@@ -1,6 +1,18 @@
 import React, { useState, useEffect } from 'react';
-import { DocumentInfo, Product, User, DeliveryStatus, Customer, Supplier, ShippingMethod } from '../types';
+import {
+  DocumentInfo,
+  Product,
+  User,
+  DeliveryStatus,
+  Customer,
+  Supplier,
+  ShippingMethod,
+  ParsedPoOcrResult,
+  normalizeShippingMethod,
+  formatShippingMethod
+} from '../types';
 import { DocumentTemplate } from './DocumentTemplate';
+import { PoOcrModal } from './PoOcrModal';
 import { exportDocumentsToExcel } from '../utils/excelExport';
 import html2canvas from 'html2canvas';
 import {
@@ -20,7 +32,8 @@ import {
   UserCheck,
   CopyPlus,
   Building2,
-  Factory
+  Factory,
+  ScanText
 } from 'lucide-react';
 
 interface DocumentManagerProps {
@@ -35,14 +48,14 @@ interface DocumentManagerProps {
   currentUser: User;
   initialCustomerForDoc?: {
     customer: Customer;
-    docType: 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT';
+    docType: 'QUOTATION' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT';
   } | null;
   onClearInitialCustomerForDoc?: () => void;
   initialFilterCustomerId?: string | null;
   onClearFilterCustomerId?: () => void;
   initialSupplierForDoc?: {
     supplier: Supplier;
-    docType: 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER';
+    docType: 'QUOTATION' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER';
   } | null;
   onClearInitialSupplierForDoc?: () => void;
   initialFilterSupplierId?: string | null;
@@ -78,22 +91,23 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   const safeSuppliers = suppliers || [];
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [typeFilter, setTypeFilter] = useState<'ALL' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'>('ALL');
+  const [typeFilter, setTypeFilter] = useState<'ALL' | 'QUOTATION' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'>('ALL');
   const [customerFilter, setCustomerFilter] = useState<string>('ALL');
   const [supplierFilter, setSupplierFilter] = useState<string>('ALL');
 
   // Modal States
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [poOcrModalOpen, setPoOcrModalOpen] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<DocumentInfo | null>(null);
   const [statusUpdateDoc, setStatusUpdateDoc] = useState<DocumentInfo | null>(null);
 
   // Status Form state
   const [newStatus, setNewStatus] = useState<DeliveryStatus>('IN_TRANSIT');
   const [trackingNoInput, setTrackingNoInput] = useState('');
-  const [deliveryCompanyInput, setDeliveryCompanyInput] = useState('KAEN GREEN Cold Chain');
+  const [deliveryCompanyInput, setDeliveryCompanyInput] = useState('บริษัท ออร์แกนิก เวจจี ฮับ จำกัด');
 
   // Create Document Form state
-  const [docType, setDocType] = useState<'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'>('DELIVERY_NOTE');
+  const [docType, setDocType] = useState<'QUOTATION' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'>('DELIVERY_NOTE');
   const [partyType, setPartyType] = useState<'CUSTOMER' | 'SUPPLIER'>('CUSTOMER');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
   const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
@@ -104,7 +118,8 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   const [custPhone, setCustPhone] = useState('');
   const [custTaxId, setCustTaxId] = useState('');
   const [recipientName, setRecipientName] = useState('');
-  const [shippingMethod, setShippingMethod] = useState<ShippingMethod>('ส่งเอง');
+  const [poReferenceNo, setPoReferenceNo] = useState('');
+  const [shippingMethod, setShippingMethod] = useState<ShippingMethod>('แก่นกรีนส่งเอง');
   const [selectedItems, setSelectedItems] = useState<{
     productId: string;
     productCode: string;
@@ -126,7 +141,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     setCustPhone(customer.phone || '');
     setCustTaxId(customer.taxId || '');
     setCustAddress(customer.address || '');
-    setShippingMethod(customer.defaultShippingMethod || 'ส่งเอง');
+    setShippingMethod(normalizeShippingMethod(customer.defaultShippingMethod));
     setNotes(customer.notes || '');
     setSaveNewCustomerToCrm(false);
   };
@@ -141,7 +156,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     setCustPhone(supplier.phone || '');
     setCustTaxId(supplier.taxId || '');
     setCustAddress(supplier.shippingAddress || '');
-    setShippingMethod(supplier.defaultShippingMethod || 'ส่งเอง');
+    setShippingMethod(normalizeShippingMethod(supplier.defaultShippingMethod));
     setNotes(supplier.notes || '');
     setSaveNewSupplierToCrm(false);
   };
@@ -232,19 +247,21 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   };
 
   const handleItemProductChange = (index: number, prodId: string) => {
+    if (!prodId) return;
     const prod = products.find(p => p.id === prodId);
     if (!prod) return;
     const price = docType === 'PURCHASE_ORDER' ? prod.costPrice : prod.sellingPrice;
     setSelectedItems(prev => {
       const next = [...prev];
+      const existingQty = next[index]?.quantity || 1;
       next[index] = {
         productId: prod.id,
         productCode: prod.code,
         productName: prod.name,
         unit: prod.unit,
-        quantity: 1,
+        quantity: existingQty,
         unitPrice: price,
-        amount: price
+        amount: existingQty * price
       };
       return next;
     });
@@ -306,7 +323,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   // Duplicate / Convert an existing document to another type
   const handleDuplicateOrConvertDoc = (
     sourceDoc: DocumentInfo,
-    targetType: 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'
+    targetType: 'QUOTATION' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'
   ) => {
     setDocType(targetType);
     const isSup = sourceDoc.partyType === 'SUPPLIER' || Boolean(sourceDoc.supplierId);
@@ -318,7 +335,8 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     setCustPhone(sourceDoc.customerPhone || '');
     setCustTaxId(sourceDoc.customerTaxId || '');
     setCustAddress(sourceDoc.customerAddress || '');
-    setShippingMethod(sourceDoc.shippingMethod || 'ส่งเอง');
+    setShippingMethod(normalizeShippingMethod(sourceDoc.shippingMethod));
+    setPoReferenceNo(sourceDoc.poReferenceNo || '');
     setNotes(sourceDoc.notes ? `อ้างอิงเอกสาร ${sourceDoc.documentNo} · ${sourceDoc.notes}` : `อ้างอิงเอกสาร ${sourceDoc.documentNo}`);
     setSaveNewCustomerToCrm(false);
     setSaveNewSupplierToCrm(false);
@@ -336,6 +354,56 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
       };
     });
     setSelectedItems(mappedItems);
+    setCreateModalOpen(true);
+  };
+
+  // Link PO OCR extracted data directly into Delivery Note creation form
+  const handlePoOcrCreateDelivery = (poData: ParsedPoOcrResult) => {
+    setDocType('DELIVERY_NOTE');
+    setPartyType('CUSTOMER');
+    setSelectedSupplierId('');
+
+    const nameNorm = (poData.customerName || '').trim().toLowerCase();
+    const taxNorm = (poData.customerTaxId || '').replace(/\D/g, '');
+    const matchedCustomer = safeCustomers.find(c => {
+      const cTax = (c.taxId || '').replace(/\D/g, '');
+      if (taxNorm && cTax && cTax === taxNorm) return true;
+      return nameNorm !== '' && c.name.trim().toLowerCase() === nameNorm;
+    });
+
+    if (matchedCustomer) {
+      setSelectedCustomerId(matchedCustomer.id);
+      setSaveNewCustomerToCrm(false);
+    } else {
+      setSelectedCustomerId('');
+      setSaveNewCustomerToCrm(true);
+    }
+
+    setCustName(poData.customerName || matchedCustomer?.name || '');
+    setRecipientName(poData.recipientName || matchedCustomer?.recipientName || poData.customerName || '');
+    setCustPhone(poData.customerPhone || matchedCustomer?.phone || '');
+    setCustTaxId(poData.customerTaxId || matchedCustomer?.taxId || '');
+    setCustAddress(poData.customerAddress || matchedCustomer?.address || '');
+    setShippingMethod(normalizeShippingMethod(matchedCustomer?.defaultShippingMethod));
+    setPoReferenceNo((poData.poNumber || '').trim());
+
+    const poNoteParts: string[] = [];
+    if (poData.poNumber) poNoteParts.push(`อ้างอิงใบ PO: ${poData.poNumber}`);
+    if (poData.poDate) poNoteParts.push(`วันที่ PO: ${poData.poDate}`);
+    if (poData.notes) poNoteParts.push(poData.notes);
+    setNotes(poNoteParts.join(' · '));
+
+    const mappedItems = (poData.items || []).map(item => ({
+      productId: item.productId || '',
+      productCode: item.productCode || 'PO-ITEM',
+      productName: item.productName,
+      unit: item.unit || 'หน่วย',
+      quantity: Math.max(1, Number(item.quantity) || 1),
+      unitPrice: Number(item.unitPrice) || 0,
+      amount: Number(item.amount) || Math.max(1, Number(item.quantity) || 1) * (Number(item.unitPrice) || 0)
+    }));
+    setSelectedItems(mappedItems);
+    setPoOcrModalOpen(false);
     setCreateModalOpen(true);
   };
 
@@ -399,7 +467,9 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     const totalAmount = Number((subtotal + tax).toFixed(2));
 
     const prefix =
-      docType === 'DELIVERY_NOTE'
+      docType === 'QUOTATION'
+        ? 'QT'
+        : docType === 'DELIVERY_NOTE'
         ? 'DO'
         : docType === 'BILLING_NOTE'
         ? 'INV'
@@ -420,6 +490,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
       customerPhone: custPhone.trim() || undefined,
       customerTaxId: custTaxId.trim() || undefined,
       recipientName: recipientName.trim() || custName.trim(),
+      poReferenceNo: poReferenceNo.trim() || undefined,
       shippingMethod: shippingMethod,
       items: selectedItems,
       subtotal,
@@ -440,7 +511,8 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     setCustPhone('');
     setCustTaxId('');
     setRecipientName('');
-    setShippingMethod('ส่งเอง');
+    setPoReferenceNo('');
+    setShippingMethod('แก่นกรีนส่งเอง');
     setSelectedItems([]);
     setNotes('');
   };
@@ -511,10 +583,12 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
 
   const getDocTypeLabelTH = (type: DocumentInfo['type']) => {
     switch (type) {
+      case 'QUOTATION':
+        return 'ใบเสนอราคา';
       case 'DELIVERY_NOTE':
         return 'ใบส่งของ';
       case 'BILLING_NOTE':
-        return 'ใบวางบิล';
+        return 'ใบแจ้งหนี้ / ใบวางบิล';
       case 'PURCHASE_ORDER':
         return 'ใบสั่งซื้อ/รับสินค้า (Supplier)';
       case 'RECEIPT':
@@ -623,7 +697,16 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
             </button>
 
             <button
+              onClick={() => setPoOcrModalOpen(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-[#263E1A] hover:bg-[#1a2c11] text-white rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              <ScanText className="w-4 h-4 text-[#F2C94C]" />
+              <span>อ่านใบ PO (OCR) → ใบส่งของ</span>
+            </button>
+
+            <button
               onClick={() => {
+                setPoReferenceNo('');
                 setCreateModalOpen(true);
                 if (selectedItems.length === 0) handleAddItemRow();
               }}
@@ -648,6 +731,16 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
             ทั้งหมด ({documents.length})
           </button>
           <button
+            onClick={() => setTypeFilter('QUOTATION')}
+            className={`px-3 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors ${
+              typeFilter === 'QUOTATION'
+                ? 'bg-[#5A8F3E] text-white'
+                : 'bg-[#F7F5EF] text-[#6B665B] hover:text-[#23311D]'
+            }`}
+          >
+            ใบเสนอราคา (QT)
+          </button>
+          <button
             onClick={() => setTypeFilter('DELIVERY_NOTE')}
             className={`px-3 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors ${
               typeFilter === 'DELIVERY_NOTE'
@@ -665,7 +758,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                 : 'bg-[#F7F5EF] text-[#6B665B] hover:text-[#23311D]'
             }`}
           >
-            ใบวางบิล (Billing)
+            ใบแจ้งหนี้ / ใบวางบิล (INV)
           </button>
           <button
             onClick={() => setTypeFilter('RECEIPT')}
@@ -696,7 +789,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
           <div className="p-10 text-center text-[#8B5E34] space-y-2">
             <FileText className="w-9 h-9 mx-auto text-[#8B5E34]/50" />
             <p className="font-semibold text-[#263E1A] text-sm">ไม่พบเอกสารการค้าในระบบ</p>
-            <p className="text-xs text-[#6B665B]">กดปุ่มออกเอกสารการค้าใหม่เพื่อสร้างใบส่งของ ใบวางบิล ใบเสร็จรับเงิน หรือใบสั่งซื้อ Supplier</p>
+            <p className="text-xs text-[#6B665B]">กดปุ่มออกเอกสารการค้าใหม่เพื่อสร้างใบเสนอราคา ใบส่งของ ใบแจ้งหนี้ ใบเสร็จรับเงิน หรือใบสั่งซื้อ Supplier</p>
           </div>
         ) : (
           <table className="w-full text-xs text-left border-collapse">
@@ -732,7 +825,12 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                 return (
                   <tr key={doc.id} className="hover:bg-[#FAF8F3] transition-colors">
                     <td className="px-4 py-3 font-mono font-semibold text-[#263E1A] tabular-nums whitespace-nowrap">
-                      {doc.documentNo}
+                      <div>{doc.documentNo}</div>
+                      {doc.poReferenceNo && (
+                        <div className="text-[10px] font-normal text-[#8B5E34]">
+                          PO: {doc.poReferenceNo}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-[#8B5E34] font-medium whitespace-nowrap">
                       {getDocTypeLabelTH(doc.type)}
@@ -774,7 +872,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                           </span>
                         )}
                         {doc.customerPhone && <span className="font-mono">โทร: {doc.customerPhone}</span>}
-                        {doc.shippingMethod && <span className="text-[#8B5E34]">({doc.shippingMethod})</span>}
+                        {doc.shippingMethod && <span className="text-[#8B5E34]">({formatShippingMethod(doc.shippingMethod)})</span>}
                       </div>
                     </td>
                     <td className="px-4 py-3 text-[#6B665B] font-mono tabular-nums whitespace-nowrap">
@@ -815,7 +913,9 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                             onClick={() =>
                               handleDuplicateOrConvertDoc(
                                 doc,
-                                doc.type === 'DELIVERY_NOTE' || doc.type === 'PURCHASE_ORDER'
+                                doc.type === 'QUOTATION'
+                                  ? 'DELIVERY_NOTE'
+                                  : doc.type === 'DELIVERY_NOTE' || doc.type === 'PURCHASE_ORDER'
                                   ? 'BILLING_NOTE'
                                   : 'RECEIPT'
                               )
@@ -823,7 +923,13 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                             className="px-2.5 py-1.5 text-xs font-medium text-[#5A8F3E] bg-[#F7F5EF] hover:bg-[#EFECE2] rounded-lg inline-flex items-center gap-1 border border-[#E6E2D6]"
                           >
                             <CopyPlus className="w-3.5 h-3.5" />
-                            <span>{doc.type === 'BILLING_NOTE' ? 'ออกใบเสร็จ' : 'ออกใบวางบิล'}</span>
+                            <span>
+                              {doc.type === 'QUOTATION'
+                                ? 'ออกใบส่งของ'
+                                : doc.type === 'BILLING_NOTE'
+                                ? 'ออกใบเสร็จ'
+                                : 'ออกใบแจ้งหนี้'}
+                            </span>
                           </button>
                         )}
 
@@ -869,7 +975,18 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
               {/* Step 1: Document Type */}
               <div>
                 <label className="font-semibold text-[#23311D] block mb-1.5">1. เลือกประเภทเอกสารการค้า</label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDocType('QUOTATION')}
+                    className={`p-2 rounded-xl border font-medium text-center transition-colors ${
+                      docType === 'QUOTATION'
+                        ? 'bg-[#5A8F3E] text-white border-[#5A8F3E]'
+                        : 'bg-[#F7F5EF] text-[#23311D] border-[#E6E2D6]'
+                    }`}
+                  >
+                    ใบเสนอราคา (QT)
+                  </button>
                   <button
                     type="button"
                     onClick={() => setDocType('DELIVERY_NOTE')}
@@ -890,7 +1007,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                         : 'bg-[#F7F5EF] text-[#23311D] border-[#E6E2D6]'
                     }`}
                   >
-                    ใบวางบิล (INV)
+                    ใบแจ้งหนี้ / วางบิล (INV)
                   </button>
                   <button
                     type="button"
@@ -1050,7 +1167,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                       onChange={e => setShippingMethod(e.target.value as ShippingMethod)}
                       className="w-full p-2.5 bg-white border border-[#E6E2D6] rounded-xl font-medium text-[#23311D]"
                     >
-                      <option value="ส่งเอง">ส่งเอง (KAEN GREEN Cold Chain)</option>
+                      <option value="แก่นกรีนส่งเอง">แก่นกรีนส่งเอง</option>
                       <option value="ขนส่งเอกชน">ขนส่งเอกชน</option>
                       <option value="ลูกค้ารับเอง">ลูกค้ารับเอง / รับหน้าฟาร์ม</option>
                     </select>
@@ -1120,6 +1237,11 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                         onChange={e => handleItemProductChange(idx, e.target.value)}
                         className="flex-1 p-2 bg-white border border-[#E6E2D6] rounded-lg text-xs font-medium"
                       >
+                        {!item.productId && (
+                          <option value="">
+                            [PO] {item.productName} ({item.unit} · ฿{item.unitPrice.toLocaleString()})
+                          </option>
+                        )}
                         {products.map(p => (
                           <option key={p.id} value={p.id}>
                             [{p.code}] {p.name} (฿{docType === 'PURCHASE_ORDER' ? p.costPrice : p.sellingPrice})
@@ -1151,15 +1273,27 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="font-semibold text-[#23311D] block mb-1">หมายเหตุเพิ่มเติมในเอกสาร</label>
-                <input
-                  type="text"
-                  placeholder="เช่น ส่งมอบที่จุดรับของคลังเย็นก่อน 08:00 น."
-                  value={notes}
-                  onChange={e => setNotes(e.target.value)}
-                  className="w-full p-2.5 bg-[#F7F5EF] border border-[#E6E2D6] rounded-xl focus:outline-none focus:border-[#5A8F3E]"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold text-[#23311D] block mb-1">เลขที่ใบ PO อ้างอิง (ถ้ามี)</label>
+                  <input
+                    type="text"
+                    placeholder="เช่น PO-2026-0088"
+                    value={poReferenceNo}
+                    onChange={e => setPoReferenceNo(e.target.value)}
+                    className="w-full p-2.5 bg-[#F7F5EF] border border-[#E6E2D6] rounded-xl font-mono focus:outline-none focus:border-[#5A8F3E]"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-[#23311D] block mb-1">หมายเหตุเพิ่มเติมในเอกสาร</label>
+                  <input
+                    type="text"
+                    placeholder="เช่น ส่งมอบที่จุดรับของคลังเย็นก่อน 08:00 น."
+                    value={notes}
+                    onChange={e => setNotes(e.target.value)}
+                    className="w-full p-2.5 bg-[#F7F5EF] border border-[#E6E2D6] rounded-xl focus:outline-none focus:border-[#5A8F3E]"
+                  />
+                </div>
               </div>
 
               <div className="pt-3 border-t border-[#E6E2D6] flex justify-end gap-2">
@@ -1313,6 +1447,13 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
           </div>
         </div>
       )}
+      {/* PO OCR Scanner Modal -> Link to Delivery Note */}
+      <PoOcrModal
+        isOpen={poOcrModalOpen}
+        products={safeProds}
+        onClose={() => setPoOcrModalOpen(false)}
+        onCreateDeliveryFromPo={handlePoOcrCreateDelivery}
+      />
     </div>
   );
 };
