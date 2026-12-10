@@ -8,8 +8,13 @@ import {
   INITIAL_MOVEMENTS,
   INITIAL_DOCUMENTS,
   INITIAL_USERS,
-  INITIAL_NOTIFICATIONS
+  INITIAL_CUSTOMERS,
+  INITIAL_SUPPLIERS,
+  INITIAL_NOTIFICATIONS,
+  ALL_TABS,
+  DEFAULT_MEMBER_TABS
 } from './src/mockData.ts';
+import { MASTER_ADMIN_EMAIL } from './src/types.ts';
 
 const PORT = 3000;
 const DATA_DIR = path.join(process.cwd(), 'data');
@@ -30,6 +35,8 @@ interface DBState {
   movements: typeof INITIAL_MOVEMENTS;
   documents: typeof INITIAL_DOCUMENTS;
   users: typeof INITIAL_USERS;
+  customers: typeof INITIAL_CUSTOMERS;
+  suppliers: typeof INITIAL_SUPPLIERS;
   notifications: typeof INITIAL_NOTIFICATIONS;
   logs: { id: string; action: string; user: string; details: string; timestamp: string }[];
 }
@@ -38,7 +45,29 @@ function loadDB(): DBState {
   try {
     if (fs.existsSync(DB_FILE)) {
       const raw = fs.readFileSync(DB_FILE, 'utf-8');
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw) as Partial<DBState>;
+      const users = (parsed.users && parsed.users.length > 0 ? parsed.users : INITIAL_USERS).map(u =>
+        u.email.toLowerCase() === MASTER_ADMIN_EMAIL
+          ? {
+              ...u,
+              role: 'admin' as const,
+              isMasterAdmin: true,
+              approved: true,
+              suspended: false,
+              allowedTabs: ALL_TABS
+            }
+          : u
+      );
+      return {
+        products: parsed.products || INITIAL_PRODUCTS,
+        movements: parsed.movements || INITIAL_MOVEMENTS,
+        documents: parsed.documents || INITIAL_DOCUMENTS,
+        users,
+        customers: parsed.customers || INITIAL_CUSTOMERS,
+        suppliers: parsed.suppliers || INITIAL_SUPPLIERS,
+        notifications: parsed.notifications || INITIAL_NOTIFICATIONS,
+        logs: parsed.logs || []
+      };
     }
   } catch (err) {
     console.error('Error loading DB file, falling back to initial data:', err);
@@ -48,13 +77,15 @@ function loadDB(): DBState {
     movements: INITIAL_MOVEMENTS,
     documents: INITIAL_DOCUMENTS,
     users: INITIAL_USERS,
+    customers: INITIAL_CUSTOMERS,
+    suppliers: INITIAL_SUPPLIERS,
     notifications: INITIAL_NOTIFICATIONS,
     logs: [
       {
         id: 'log-1',
         action: 'SYSTEM_INIT',
         user: 'System',
-        details: 'เริ่มต้นระบบคลังสินค้า StockSmart POS',
+        details: 'เริ่มต้นระบบคลังสินค้า KAEN GREEN POS & Cloud Inventory',
         timestamp: new Date().toISOString()
       }
     ]
@@ -123,7 +154,6 @@ async function startServer() {
       };
       db.products[existingIndex] = updatedProduct;
 
-      // Log movement if quantity changed
       if (qtyDiff !== 0) {
         db.movements.unshift({
           id: `m-${Date.now()}`,
@@ -152,7 +182,9 @@ async function startServer() {
         quantity: Number(product.quantity) || 0,
         minQuantity: Number(product.minQuantity) || 5,
         location: product.location || 'คลังหลัก',
-        imageUrl: product.imageUrl || 'https://images.unsplash.com/photo-1586201375761-83865001e31c?w=400&auto=format&fit=crop&q=80',
+        imageUrl:
+          product.imageUrl ||
+          'https://images.unsplash.com/photo-1586201375761-83865001e31c?w=400&auto=format&fit=crop&q=80',
         description: product.description || '',
         updatedAt: new Date().toISOString()
       };
@@ -173,7 +205,6 @@ async function startServer() {
       });
     }
 
-    // Check low stock notification
     if (updatedProduct.quantity <= updatedProduct.minQuantity) {
       const existsNotif = db.notifications.find(n => n.message.includes(updatedProduct.name) && !n.read);
       if (!existsNotif) {
@@ -220,15 +251,94 @@ async function startServer() {
     res.json({ success: true, data: db });
   });
 
-  // Save / Create Document (Delivery Note, Invoice, Receipt) + Deduct Stock automatically
+  // Customers CRUD
+  app.post('/api/customers', (req, res) => {
+    const { customer, operatorName } = req.body;
+    if (!customer || !customer.name) {
+      return res.status(400).json({ error: 'ข้อมูลลูกค้าไม่ครบถ้วน' });
+    }
+    const idx = db.customers.findIndex(c => c.id === customer.id);
+    if (idx >= 0) {
+      db.customers[idx] = { ...db.customers[idx], ...customer };
+    } else {
+      db.customers.unshift({
+        ...customer,
+        id: customer.id || `cust-${Date.now()}`,
+        createdAt: customer.createdAt || new Date().toISOString()
+      });
+    }
+    db.logs.unshift({
+      id: `log-${Date.now()}`,
+      action: idx >= 0 ? 'UPDATE_CUSTOMER' : 'ADD_CUSTOMER',
+      user: operatorName || 'System',
+      details: `บันทึกข้อมูลลูกค้า/ผู้รับสินค้า: ${customer.name}`,
+      timestamp: new Date().toISOString()
+    });
+    saveDB(db);
+    res.json({ success: true, data: db });
+  });
+
+  app.delete('/api/customers/:id', (req, res) => {
+    const { id } = req.params;
+    db.customers = db.customers.filter(c => c.id !== id);
+    saveDB(db);
+    res.json({ success: true, data: db });
+  });
+
+  // Suppliers CRUD
+  app.post('/api/suppliers', (req, res) => {
+    const { supplier, operatorName } = req.body;
+    if (!supplier || !supplier.name) {
+      return res.status(400).json({ error: 'ข้อมูลผู้จัดส่งสินค้า (Supplier) ไม่ครบถ้วน' });
+    }
+    const idx = db.suppliers.findIndex(s => s.id === supplier.id);
+    if (idx >= 0) {
+      db.suppliers[idx] = { ...db.suppliers[idx], ...supplier };
+    } else {
+      db.suppliers.unshift({
+        ...supplier,
+        id: supplier.id || `sup-${Date.now()}`,
+        createdAt: supplier.createdAt || new Date().toISOString()
+      });
+    }
+    db.logs.unshift({
+      id: `log-${Date.now()}`,
+      action: idx >= 0 ? 'UPDATE_SUPPLIER' : 'ADD_SUPPLIER',
+      user: operatorName || 'System',
+      details: `บันทึกข้อมูลผู้จัดส่งสินค้า (Supplier): ${supplier.name}`,
+      timestamp: new Date().toISOString()
+    });
+    saveDB(db);
+    res.json({ success: true, data: db });
+  });
+
+  app.delete('/api/suppliers/:id', (req, res) => {
+    const { id } = req.params;
+    db.suppliers = db.suppliers.filter(s => s.id !== id);
+    saveDB(db);
+    res.json({ success: true, data: db });
+  });
+
+  // Save / Create Document
   app.post('/api/documents', (req, res) => {
     const { document, operatorName } = req.body;
     if (!document || !document.items || document.items.length === 0) {
       return res.status(400).json({ error: 'เอกสารต้องมีรายการสินค้าอย่างน้อย 1 รายการ' });
     }
 
+    const prefix =
+      document.type === 'DELIVERY_NOTE'
+        ? 'DO'
+        : document.type === 'BILLING_NOTE'
+        ? 'INV'
+        : document.type === 'PURCHASE_ORDER'
+        ? 'PO'
+        : 'REC';
+
     const docId = document.id || `doc-${Date.now()}`;
-    const docNo = document.documentNo || `${document.type === 'DELIVERY_NOTE' ? 'DO' : document.type === 'BILLING_NOTE' ? 'INV' : 'REC'}-${new Date().toISOString().slice(0,7).replace('-','')}-${Math.floor(100 + Math.random() * 900)}`;
+    const docNo =
+      document.documentNo ||
+      `${prefix}-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(100 + Math.random() * 900)}`;
 
     const newDoc = {
       ...document,
@@ -237,8 +347,10 @@ async function startServer() {
       issuedAt: document.issuedAt || new Date().toISOString()
     };
 
-    // Deduct stock for Delivery Note and Receipt
-    const shouldDeductStock = document.type === 'DELIVERY_NOTE' || document.type === 'RECEIPT';
+    // Deduct stock only for customer Delivery Note and Receipt
+    const shouldDeductStock =
+      (document.type === 'DELIVERY_NOTE' || document.type === 'RECEIPT') &&
+      document.partyType !== 'SUPPLIER';
 
     if (shouldDeductStock) {
       for (const item of newDoc.items) {
@@ -249,7 +361,7 @@ async function startServer() {
           prod.updatedAt = new Date().toISOString();
 
           db.movements.unshift({
-            id: `m-${Date.now()}-${Math.random().toString(36).substring(2,5)}`,
+            id: `m-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
             productId: prod.id,
             productCode: prod.code,
             productName: prod.name,
@@ -281,7 +393,7 @@ async function startServer() {
       id: `log-${Date.now()}`,
       action: 'CREATE_DOCUMENT',
       user: operatorName || 'System',
-      details: `ออกเอกสาร ${docNo} (${newDoc.type}) ลูกค้า: ${newDoc.customerName} ยอดรวม: ฿${newDoc.totalAmount.toLocaleString()}`,
+      details: `ออกเอกสาร ${docNo} (${newDoc.type}) คู่ค้า: ${newDoc.customerName} ยอดรวม: ฿${newDoc.totalAmount.toLocaleString()}`,
       timestamp: new Date().toISOString()
     });
 
@@ -299,12 +411,19 @@ async function startServer() {
     if (trackingNo) doc.trackingNo = trackingNo;
     if (deliveryCompany) doc.deliveryCompany = deliveryCompany;
 
-    const statusTextTH = status === 'DELIVERED' ? 'จัดส่งสำเร็จ' : status === 'IN_TRANSIT' ? 'อยู่ระหว่างจัดส่ง' : status === 'PREPARING' ? 'กำลังเตรียมสินค้า' : 'ยกเลิกรายการ';
+    const statusTextTH =
+      status === 'DELIVERED'
+        ? 'จัดส่งสำเร็จ'
+        : status === 'IN_TRANSIT'
+        ? 'อยู่ระหว่างจัดส่ง'
+        : status === 'PREPARING'
+        ? 'กำลังเตรียมสินค้า'
+        : 'ยกเลิกรายการ';
 
     db.notifications.unshift({
       id: `n-${Date.now()}`,
       title: `อัปเดตสถานะการจัดส่ง (${doc.documentNo})`,
-      message: `เอกสาร ${doc.documentNo} ถึงลูกค้า ${doc.customerName} สถานะเปลี่ยนเป็น: ${statusTextTH}`,
+      message: `เอกสาร ${doc.documentNo} ถึง ${doc.customerName} สถานะเปลี่ยนเป็น: ${statusTextTH}`,
       type: status === 'DELIVERED' ? 'success' : 'info',
       timestamp: new Date().toISOString(),
       read: false
@@ -322,20 +441,54 @@ async function startServer() {
     res.json({ success: true, data: db });
   });
 
-  // User Approval / Management by Admin
-  app.post('/api/users/approve', (req, res) => {
-    const { userId, approved, role, operatorName } = req.body;
-    const user = db.users.find(u => u.id === userId);
-    if (!user) return res.status(404).json({ error: 'ไม่พบผู้ใช้' });
+  // Upsert / Register Gmail User
+  app.post('/api/users', (req, res) => {
+    const { user, operatorName } = req.body;
+    if (!user || !user.email) {
+      return res.status(400).json({ error: 'ต้องระบุอีเมลผู้ใช้งาน' });
+    }
+    const normalizedEmail = String(user.email).trim().toLowerCase();
+    const isMaster = normalizedEmail === MASTER_ADMIN_EMAIL;
+    const existingIdx = db.users.findIndex(u => u.email.toLowerCase() === normalizedEmail);
 
-    if (approved !== undefined) user.approved = approved;
-    if (role) user.role = role;
+    if (existingIdx >= 0) {
+      db.users[existingIdx] = {
+        ...db.users[existingIdx],
+        ...user,
+        email: normalizedEmail,
+        role: isMaster ? 'admin' : user.role || db.users[existingIdx].role,
+        isMasterAdmin: isMaster,
+        approved: isMaster ? true : user.approved ?? db.users[existingIdx].approved,
+        suspended: isMaster ? false : user.suspended ?? db.users[existingIdx].suspended,
+        allowedTabs: isMaster
+          ? ALL_TABS
+          : user.allowedTabs || db.users[existingIdx].allowedTabs || DEFAULT_MEMBER_TABS
+      };
+    } else {
+      db.users.push({
+        id: user.id || `usr-${Date.now()}`,
+        name: user.name || normalizedEmail.split('@')[0],
+        email: normalizedEmail,
+        role: isMaster ? 'admin' : user.role || 'member',
+        isMasterAdmin: isMaster,
+        allowedTabs: isMaster ? ALL_TABS : user.allowedTabs || DEFAULT_MEMBER_TABS,
+        phone: user.phone || '',
+        department: user.department || 'ผู้ใช้งาน Gmail KAEN GREEN',
+        avatarUrl:
+          user.avatarUrl ||
+          'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
+        approved: isMaster ? true : Boolean(user.approved),
+        suspended: false,
+        createdAt: user.createdAt || new Date().toISOString(),
+        loginMethod: 'google'
+      });
+    }
 
     db.logs.unshift({
       id: `log-${Date.now()}`,
-      action: 'USER_ROLE_CHANGE',
-      user: operatorName || 'Admin',
-      details: `ปรับสิทธิ์ผู้ใช้ ${user.name} (${user.email}): สถานะอนุมัติ = ${user.approved}, บทบาท = ${user.role}`,
+      action: existingIdx >= 0 ? 'USER_UPDATED' : 'USER_REGISTERED',
+      user: operatorName || normalizedEmail,
+      details: `${existingIdx >= 0 ? 'อัปเดต' : 'ลงทะเบียน'}บัญชี Gmail: ${normalizedEmail}`,
       timestamp: new Date().toISOString()
     });
 
@@ -343,21 +496,83 @@ async function startServer() {
     res.json({ success: true, data: db });
   });
 
+  // User Approval / Role / Permissions Management by Master Admin
+  app.post('/api/users/approve', (req, res) => {
+    const { userId, approved, role, suspended, allowedTabs, operatorName } = req.body;
+    const user = db.users.find(u => u.id === userId);
+    if (!user) return res.status(404).json({ error: 'ไม่พบผู้ใช้' });
+
+    if (user.email.toLowerCase() === MASTER_ADMIN_EMAIL) {
+      return res.json({ success: true, data: db });
+    }
+
+    if (approved !== undefined) user.approved = approved;
+    if (role) user.role = role;
+    if (suspended !== undefined) user.suspended = suspended;
+    if (Array.isArray(allowedTabs)) user.allowedTabs = allowedTabs;
+
+    db.logs.unshift({
+      id: `log-${Date.now()}`,
+      action: 'USER_PERMISSION_CHANGE',
+      user: operatorName || MASTER_ADMIN_EMAIL,
+      details: `ปรับสิทธิ์ผู้ใช้ ${user.name} (${user.email}): อนุมัติ=${user.approved}, บทบาท=${user.role}, ระงับ=${Boolean(user.suspended)}`,
+      timestamp: new Date().toISOString()
+    });
+
+    saveDB(db);
+    res.json({ success: true, data: db });
+  });
+
+  app.delete('/api/users/:id', (req, res) => {
+    const { id } = req.params;
+    const target = db.users.find(u => u.id === id);
+    if (!target) return res.status(404).json({ error: 'ไม่พบผู้ใช้' });
+    if (target.email.toLowerCase() === MASTER_ADMIN_EMAIL) {
+      return res.status(403).json({ error: 'ไม่สามารถลบบัญชี Master Admin ได้' });
+    }
+    db.users = db.users.filter(u => u.id !== id);
+    db.logs.unshift({
+      id: `log-${Date.now()}`,
+      action: 'DELETE_USER',
+      user: MASTER_ADMIN_EMAIL,
+      details: `ลบบัญชีผู้ใช้ ${target.name} (${target.email})`,
+      timestamp: new Date().toISOString()
+    });
+    saveDB(db);
+    res.json({ success: true, data: db });
+  });
+
+  // Google Sheets Sync Log Endpoint
+  app.post('/api/sheets/sync', (req, res) => {
+    const { targetEmail, productsCount, documentsCount } = req.body;
+    db.logs.unshift({
+      id: `log-${Date.now()}`,
+      action: 'GOOGLE_SHEETS_SYNC',
+      user: targetEmail || MASTER_ADMIN_EMAIL,
+      details: `ซิงค์ข้อมูลสินค้า ${productsCount ?? db.products.length} รายการ และเอกสาร ${documentsCount ?? db.documents.length} ฉบับ`,
+      timestamp: new Date().toISOString()
+    });
+    saveDB(db);
+    res.json({ success: true });
+  });
+
   // Backup Endpoints
   app.get('/api/backups', (req, res) => {
     try {
       const files = fs.readdirSync(BACKUPS_DIR);
-      const backupList = files.map(file => {
-        const filePath = path.join(BACKUPS_DIR, file);
-        const stats = fs.statSync(filePath);
-        return {
-          id: file,
-          filename: file,
-          size: `${(stats.size / 1024).toFixed(1)} KB`,
-          createdAt: stats.mtime.toISOString(),
-          auto: file.startsWith('auto-')
-        };
-      }).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      const backupList = files
+        .map(file => {
+          const filePath = path.join(BACKUPS_DIR, file);
+          const stats = fs.statSync(filePath);
+          return {
+            id: file,
+            filename: file,
+            size: `${(stats.size / 1024).toFixed(1)} KB`,
+            createdAt: stats.mtime.toISOString(),
+            auto: file.startsWith('auto-')
+          };
+        })
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
       res.json(backupList);
     } catch (err) {
@@ -425,7 +640,7 @@ async function startServer() {
   // Server-Side Gemini AI Endpoint
   app.post('/api/gemini/chat', async (req, res) => {
     try {
-      const { message, conversationHistory } = req.body;
+      const { message } = req.body;
       const apiKey = process.env.GEMINI_API_KEY;
 
       if (!apiKey) {
@@ -443,13 +658,12 @@ async function startServer() {
         }
       });
 
-      // Context of current inventory
       const lowStockItems = db.products.filter(p => p.quantity <= p.minQuantity);
-      const totalInventoryVal = db.products.reduce((acc, p) => acc + (p.quantity * p.costPrice), 0);
+      const totalInventoryVal = db.products.reduce((acc, p) => acc + p.quantity * p.costPrice, 0);
       const totalSalesVal = db.documents.reduce((acc, d) => acc + d.totalAmount, 0);
 
-      const systemInstruction = `คุณคือ "StockSmart AI" ผู้ช่วยอัจฉริยะวิเคราะห์คลังสินค้าและระบบ POS ประจำแอปพลิเคชัน
-หน้าที่ของคุณคือช่วยวิเคราะห์สต็อคสินค้า แนะนำการสั่งซื้อสินค้าล่วงหน้า วิเคราะห์ยอดขาย เเละตอบคำถามเกี่ยวกับระบบบริหารจัดการคลังสินค้า
+      const systemInstruction = `คุณคือ "StockSmart AI" ผู้ช่วยอัจฉริยะวิเคราะห์คลังสินค้าและระบบ POS ประจำแอปพลิเคชัน KAEN GREEN
+หน้าที่ของคุณคือช่วยวิเคราะห์สต็อคสินค้า แนะนำการสั่งซื้อสินค้าล่วงหน้า วิเคราะห์ยอดขาย และตอบคำถามเกี่ยวกับระบบบริหารจัดการคลังสินค้า
 
 ข้อมูลสรุปปัจจุบันในระบบ:
 - สินค้าทั้งหมดในคลัง: ${db.products.length} รายการ
@@ -464,12 +678,9 @@ ${db.products.map(p => `- [${p.code}] ${p.name} (คงเหลือ: ${p.quan
 - เมื่อถามเกี่ยวกับการสั่งสินค้าเพิ่ม ให้เจาะจงสินค้าที่ใกล้หมดเตือนเป็นพิเศษ
 - สรุปข้อมูลเป็น Bullet point หรือ ตาราง เมื่อต้องแสดงรายการสถิติ`;
 
-      // Build chat input
-      const promptText = `คำถามจากผู้ใช้: ${message}`;
-
       const response = await ai.models.generateContent({
         model: 'gemini-3.6-flash',
-        contents: promptText,
+        contents: `คำถามจากผู้ใช้: ${message}`,
         config: {
           systemInstruction,
           temperature: 0.7

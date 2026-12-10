@@ -57,9 +57,19 @@ export function exportDocumentsToExcel(documents: DocumentInfo[], fileName = '�
   const data = documents.map((doc, idx) => ({
     'ลำดับ': idx + 1,
     'เลขที่เอกสาร': doc.documentNo,
-    'ประเภทเอกสาร': doc.type === 'DELIVERY_NOTE' ? 'ใบส่งของ' : doc.type === 'BILLING_NOTE' ? 'ใบวางบิล' : 'ใบเสร็จรับเงิน',
+    'ประเภทเอกสาร':
+      doc.type === 'DELIVERY_NOTE'
+        ? 'ใบส่งของ'
+        : doc.type === 'BILLING_NOTE'
+        ? 'ใบวางบิล'
+        : doc.type === 'PURCHASE_ORDER'
+        ? 'ใบสั่งซื้อ / รับสินค้า (Supplier)'
+        : 'ใบเสร็จรับเงิน',
+    'คู่ค้า': doc.partyType === 'SUPPLIER' ? 'ผู้จัดส่งสินค้า (Supplier)' : 'ลูกค้า / ผู้รับสินค้า',
     'วันที่ออกเอกสาร': new Date(doc.issuedAt).toLocaleDateString('th-TH'),
-    'ชื่อลูกค้า': doc.customerName,
+    'ชื่อลูกค้า / ผู้จัดส่งสินค้า': doc.customerName,
+    'ผู้ติดต่อ / ผู้รับสินค้า': doc.recipientName || '-',
+    'ที่อยู่จัดส่ง': doc.customerAddress || '-',
     'จำนวนรายการ': doc.items.reduce((acc, i) => acc + i.quantity, 0),
     'ยอดรวมก่อนภาษี (บาท)': doc.subtotal,
     'ภาษี VAT 7% (บาท)': doc.tax,

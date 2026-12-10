@@ -1,4 +1,27 @@
-import { Product, StockMovement, DocumentInfo, User, AppNotification, Customer } from './types';
+import { Product, StockMovement, DocumentInfo, User, AppNotification, Customer, Supplier, AppTabId } from './types';
+
+export const ALL_TABS: AppTabId[] = [
+  'inventory',
+  'pos',
+  'customers',
+  'suppliers',
+  'documents',
+  'delivery',
+  'reports',
+  'workspace',
+  'ai',
+  'admin'
+];
+
+export const DEFAULT_MEMBER_TABS: AppTabId[] = [
+  'inventory',
+  'pos',
+  'customers',
+  'suppliers',
+  'documents',
+  'delivery',
+  'reports'
+];
 
 export const INITIAL_USERS: User[] = [
   {
@@ -6,8 +29,10 @@ export const INITIAL_USERS: User[] = [
     name: 'ปณิธาน ศรีบุญเรือง',
     email: 'auzza38@gmail.com',
     role: 'admin',
+    isMasterAdmin: true,
+    allowedTabs: ALL_TABS,
     phone: '082-369-2868',
-    department: 'ผู้ดูแลระบบ (Admin) KAEN GREEN',
+    department: 'Master Admin (ผู้จัดการสิทธิ์ระบบ) KAEN GREEN',
     avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
     approved: true,
     createdAt: '2026-01-01T08:00:00Z',
@@ -16,26 +41,30 @@ export const INITIAL_USERS: User[] = [
   {
     id: 'usr-member-1',
     name: 'สุดา เจ้าหน้าที่สต็อค (Member)',
-    email: 'suda@kaengreen.com',
+    email: 'suda.kaengreen@gmail.com',
     role: 'member',
+    isMasterAdmin: false,
+    allowedTabs: DEFAULT_MEMBER_TABS,
     phone: '089-876-5432',
     department: 'แผนกคลังและจัดส่ง Cold Chain',
     avatarUrl: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150&auto=format&fit=crop&q=80',
     approved: true,
     createdAt: '2026-01-15T09:30:00Z',
-    loginMethod: 'email'
+    loginMethod: 'google'
   },
   {
     id: 'usr-member-2',
     name: 'กิตติศักดิ์ พนักงานขาย POS',
-    email: 'kitti@kaengreen.com',
+    email: 'kitti.kaengreen@gmail.com',
     role: 'member',
+    isMasterAdmin: false,
+    allowedTabs: ['inventory', 'pos', 'customers', 'documents'],
     phone: '086-555-1234',
     department: 'หน้าร้าน POS ขอนแก่น',
     avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
     approved: true,
     createdAt: '2026-07-28T07:00:00Z',
-    loginMethod: 'email'
+    loginMethod: 'google'
   }
 ];
 
@@ -78,6 +107,48 @@ export const INITIAL_CUSTOMERS: Customer[] = [
     address: '45/2 หมู่บ้านสีวลี ถนนมะลิวัลย์ อ.เมือง จ.ขอนแก่น 40000',
     notes: 'รับชุด Family Box 500g ทุกวันจันทร์และพฤหัสบดี',
     createdAt: '2026-03-15T14:30:00Z'
+  }
+];
+
+export const INITIAL_SUPPLIERS: Supplier[] = [
+  {
+    id: 'sup-1',
+    name: 'วิสาหกิจชุมชนผักปลอดภัยไทขอนแก่น (ฟาร์ม GAP โนนทัน)',
+    contactName: 'คุณสุชาติ แสนดี (หัวหน้ากลุ่มเกษตรกร)',
+    supplierType: 'FARM_GAP',
+    defaultShippingMethod: 'ส่งเอง',
+    taxId: '0405560004411',
+    phone: '084-512-3399',
+    email: 'nontan.gap@gmail.com',
+    shippingAddress: '88 หมู่ 5 บ้านโนนทัน ต.ในเมือง อ.เมือง จ.ขอนแก่น 40000 (จุดส่งคลังเย็น KAEN GREEN มิตรภาพ)',
+    notes: 'ผู้จัดส่งหลักผักสลัดกรีนโอ๊ค บัตเตอร์เฮด รอบส่งเช้า 05:30 น.',
+    createdAt: '2026-01-05T07:00:00Z'
+  },
+  {
+    id: 'sup-2',
+    name: 'เครือข่ายเกษตรอินทรีย์บ้านทุ่ม (Organic Thailand)',
+    contactName: 'คุณมาลี ใจงาม',
+    supplierType: 'ORGANIC_GROUP',
+    defaultShippingMethod: 'ส่งเอง',
+    taxId: '0405563007722',
+    phone: '089-411-2288',
+    email: 'banthum.organic@gmail.com',
+    shippingAddress: '112 หมู่ 3 ต.บ้านทุ่ม อ.เมือง จ.ขอนแก่น 40000',
+    notes: 'จัดส่งผักพื้นบ้านคัดสดและชุด Family Box อินทรีย์ 100%',
+    createdAt: '2026-01-20T08:30:00Z'
+  },
+  {
+    id: 'sup-3',
+    name: 'บริษัท อีสาน โคลด์เชน โลจิสติกส์ จำกัด',
+    contactName: 'คุณธนากร ฝ่ายปฏิบัติการขนส่ง',
+    supplierType: 'LOGISTICS',
+    defaultShippingMethod: 'ขนส่งเอกชน',
+    taxId: '0405564009911',
+    phone: '043-222-889',
+    email: 'ops@esancoldchain.co.th',
+    shippingAddress: '555 ถนนเลี่ยงเมือง ต.ศิลา อ.เมือง จ.ขอนแก่น 40000',
+    notes: 'ผู้ให้บริการรถห้องเย็น 4°C และกล่องบรรจุภัณฑ์ควบคุมอุณหภูมิ',
+    createdAt: '2026-02-12T09:00:00Z'
   }
 ];
 
@@ -335,6 +406,40 @@ export const INITIAL_DOCUMENTS: DocumentInfo[] = [
     deliveryStatus: 'DELIVERED',
     issuedBy: 'กิตติศักดิ์ พนักงานขาย POS',
     issuedAt: new Date(Date.now() - 3600000 * 3).toISOString()
+  },
+  {
+    id: 'doc-4',
+    documentNo: 'PO-202607-001',
+    type: 'PURCHASE_ORDER',
+    partyType: 'SUPPLIER',
+    supplierId: 'sup-1',
+    customerName: 'วิสาหกิจชุมชนผักปลอดภัยไทขอนแก่น (ฟาร์ม GAP โนนทัน)',
+    customerAddress: '88 หมู่ 5 บ้านโนนทัน ต.ในเมือง อ.เมือง จ.ขอนแก่น 40000 (จุดส่งคลังเย็น KAEN GREEN มิตรภาพ)',
+    customerTaxId: '0405560004411',
+    customerPhone: '084-512-3399',
+    recipientName: 'คุณสุชาติ แสนดี (หัวหน้ากลุ่มเกษตรกร)',
+    shippingMethod: 'ส่งเอง',
+    items: [
+      {
+        productCode: '8850123456800',
+        productName: 'กรีนโอ๊ค ออร์แกนิค (Green Oak Premium Pack)',
+        unit: 'แพ็ค (200g)',
+        quantity: 30,
+        unitPrice: 35,
+        amount: 1050
+      }
+    ],
+    subtotal: 1050,
+    tax: 73.5,
+    discount: 0,
+    totalAmount: 1123.5,
+    paymentMethod: 'TRANSFER',
+    deliveryStatus: 'DELIVERED',
+    trackingNo: 'SUP-GAP-041',
+    deliveryCompany: 'รถฟาร์มโนนทัน Cold Chain',
+    notes: 'รับผักสดเข้าคลัง KAEN GREEN รอบเช้า 05:30 น.',
+    issuedBy: 'ปณิธาน ศรีบุญเรือง',
+    issuedAt: new Date(Date.now() - 86400000 * 1).toISOString()
   }
 ];
 

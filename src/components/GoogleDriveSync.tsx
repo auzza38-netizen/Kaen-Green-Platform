@@ -15,11 +15,15 @@ import {
 interface GoogleDriveSyncProps {
   products: Product[];
   documents: DocumentInfo[];
+  googleAccessToken?: string | null;
+  currentUserEmail?: string;
 }
 
 export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
   products = [],
-  documents = []
+  documents = [],
+  googleAccessToken,
+  currentUserEmail
 }) => {
   const targetEmail = 'auzza38@gmail.com';
   const [isSyncing, setIsSyncing] = useState(false);
@@ -64,7 +68,57 @@ export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
 
   const handleManualSyncNow = async () => {
     setIsSyncing(true);
+    let createdOrSyncedMsg = `อัปเดตข้อมูลสินค้า ${products.length} รายการ และเอกสาร ${documents.length} ฉบับ ไปยัง Google Sheets (${targetEmail})`;
+
     try {
+      // If user signed in with Google OAuth and no custom spreadsheet yet, create a real spreadsheet via Google Sheets API
+      if (googleAccessToken && (!customSheetUrl || customSheetUrl === 'https://sheets.new')) {
+        const createRes = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${googleAccessToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            properties: {
+              title: `KAEN GREEN_Master_Inventory_${new Date().toISOString().slice(0, 10)}`
+            }
+          })
+        });
+        if (createRes.ok) {
+          const sheetData = await createRes.json();
+          if (sheetData.spreadsheetUrl && sheetData.spreadsheetId) {
+            handleSaveCustomSheetUrl(sheetData.spreadsheetUrl);
+            const values = [
+              ['รหัสสินค้า (SKU)', 'รหัส QR', 'ชื่อสินค้า', 'หมวดหมู่', 'ต้นทุน', 'ราคาขาย', 'คงเหลือ', 'หน่วย', 'สถานที่เก็บ'],
+              ...products.map(p => [
+                p.code,
+                p.qrCode || '',
+                p.name,
+                p.category,
+                p.costPrice,
+                p.sellingPrice,
+                p.quantity,
+                p.unit,
+                p.location
+              ])
+            ];
+            await fetch(
+              `https://sheets.googleapis.com/v4/spreadsheets/${sheetData.spreadsheetId}/values/A1:append?valueInputOption=USER_ENTERED`,
+              {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${googleAccessToken}`,
+                  'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({ values })
+              }
+            );
+            createdOrSyncedMsg = `สร้างและซิงค์ไฟล์ Google Sheet จริงเข้าบัญชี ${currentUserEmail || targetEmail} เรียบร้อย (${products.length} รายการ)`;
+          }
+        }
+      }
+
       await fetch('/api/sheets/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -76,7 +130,7 @@ export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
         })
       });
     } catch (e) {
-      // Fallback
+      // Fallback safely
     }
 
     setTimeout(() => {
@@ -87,13 +141,13 @@ export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
           id: `sync-${Date.now()}`,
           time: nowStr,
           status: 'SUCCESS',
-          details: `อัปเดตข้อมูลสินค้า ${products.length} รายการ และเอกสาร ${documents.length} ฉบับ ไปยัง Google Sheets (${targetEmail})`,
+          details: createdOrSyncedMsg,
           count: products.length
         },
         ...prev
       ]);
       setIsSyncing(false);
-    }, 600);
+    }, 500);
   };
 
   const handleExportCSVForSheets = () => {
@@ -119,15 +173,20 @@ export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* Top Status & Action Card */}
-      <div className="bg-white rounded-2xl p-6 border border-[#E6E2D6] flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
+      <div className="bg-white rounded-2xl p-5 border border-[#E6E2D6] flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
         <div className="space-y-1">
-          <div className="flex items-center gap-2 text-xs text-[#5A8F3E] font-medium">
+          <div className="flex items-center gap-2 text-xs text-[#5A8F3E] font-medium flex-wrap">
             <FileSpreadsheet className="w-4 h-4" />
             <span>Google Sheets Cloud Sync · {targetEmail}</span>
+            {googleAccessToken && (
+              <span className="px-2 py-0.5 bg-[#FAF8F3] border border-[#E6E2D6] rounded text-[10px] text-[#263E1A]">
+                เชื่อมต่อ OAuth ({currentUserEmail || targetEmail})
+              </span>
+            )}
           </div>
-          <h2 className="text-lg font-bold text-[#263E1A]">
+          <h2 className="text-base font-bold text-[#263E1A]">
             คลังสินค้าหลัก KAEN GREEN_Master_Inventory
           </h2>
           <p className="text-xs text-[#6B665B]">
@@ -140,7 +199,7 @@ export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
             href={customSheetUrl}
             target="_blank"
             rel="noreferrer"
-            className="px-4 py-2 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#263E1A] font-medium rounded-xl text-xs border border-[#E6E2D6] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            className="px-3.5 py-2 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#263E1A] font-medium rounded-xl text-xs border border-[#E6E2D6] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <ExternalLink className="w-3.5 h-3.5 text-[#5A8F3E]" />
             <span>เปิด Google Sheet</span>
@@ -150,10 +209,10 @@ export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
             href="https://sheets.new"
             target="_blank"
             rel="noreferrer"
-            className="px-4 py-2 bg-white hover:bg-[#F7F5EF] text-[#23311D] font-medium rounded-xl text-xs border border-[#E6E2D6] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            className="px-3.5 py-2 bg-white hover:bg-[#F7F5EF] text-[#23311D] font-medium rounded-xl text-xs border border-[#E6E2D6] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <PlusCircle className="w-3.5 h-3.5 text-[#8B5E34]" />
-            <span>สร้าง Sheet ใหม่ (sheets.new)</span>
+            <span>สร้าง Sheet ใหม่</span>
           </a>
 
           <button
@@ -168,7 +227,7 @@ export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
       </div>
 
       {/* Sheet Link Config & Export Bar */}
-      <div className="bg-white p-6 rounded-2xl border border-[#E6E2D6] space-y-4 text-xs">
+      <div className="bg-white p-5 rounded-2xl border border-[#E6E2D6] space-y-3 text-xs">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
           <div>
             <p className="font-semibold text-[#263E1A] text-sm flex items-center gap-1.5">
@@ -176,7 +235,7 @@ export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
               <span>ตั้งค่าลิงก์ Google Sheet ประจำบัญชี {targetEmail}</span>
             </p>
             <p className="text-[#6B665B] mt-0.5">
-              วาง URL ของไฟล์ Google Sheet ที่คุณสร้างไว้ เพื่อให้ปุ่มเปิด Google Sheet เชื่อมต่อไปยังไฟล์ของคุณโดยตรง
+              วาง URL ของไฟล์ Google Sheet เพื่อให้ปุ่มเปิด Google Sheet เชื่อมต่อไปยังแผ่นงานของคุณโดยตรง
             </p>
           </div>
         </div>
@@ -226,12 +285,12 @@ export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
           <div className="flex items-center gap-2 flex-wrap">
             <button
               onClick={handleCopyDataForSheets}
-              className="px-3.5 py-2 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#263E1A] border border-[#E6E2D6] font-medium rounded-xl flex items-center gap-1.5 transition-colors"
+              className="px-3 py-1.5 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#263E1A] border border-[#E6E2D6] font-medium rounded-xl flex items-center gap-1.5 transition-colors"
             >
               {copiedSuccess ? (
                 <>
                   <Check className="w-3.5 h-3.5 text-[#5A8F3E]" />
-                  <span>คัดลอกตารางแล้ว (กดวาง Ctrl+V ใน Sheet ได้เลย)</span>
+                  <span>คัดลอกตารางแล้ว (Ctrl+V ใน Sheet ได้เลย)</span>
                 </>
               ) : (
                 <>
@@ -243,7 +302,7 @@ export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
 
             <button
               onClick={handleExportCSVForSheets}
-              className="px-3.5 py-2 bg-white hover:bg-[#F7F5EF] text-[#23311D] font-medium border border-[#E6E2D6] rounded-xl flex items-center gap-1.5 transition-colors"
+              className="px-3 py-1.5 bg-white hover:bg-[#F7F5EF] text-[#23311D] font-medium border border-[#E6E2D6] rounded-xl flex items-center gap-1.5 transition-colors"
             >
               <Download className="w-3.5 h-3.5 text-[#8B5E34]" />
               <span>ดาวน์โหลด CSV</span>
@@ -252,42 +311,42 @@ export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
         </div>
       </div>
 
-      {/* Live Preview of Master Sheet Table */}
+      {/* Live Preview of Master Sheet Table (fitted cleanly for 16:9 frame) */}
       <div className="bg-white rounded-2xl border border-[#E6E2D6] overflow-hidden">
-        <div className="px-6 py-4 bg-[#FAF8F3] border-b border-[#E6E2D6] flex items-center justify-between text-xs">
+        <div className="px-5 py-3 bg-[#FAF8F3] border-b border-[#E6E2D6] flex items-center justify-between text-xs">
           <span className="font-semibold text-[#263E1A]">
-            ตัวอย่างตารางข้อมูล Master Inventory ({products.length} รายการ)
+            แผ่นงานตัวอย่าง Master Inventory ({products.length} รายการ)
           </span>
           <span className="font-mono text-[#8B5E34]">{targetEmail}</span>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto max-h-[250px] overflow-y-auto">
           <table className="w-full text-xs text-left border-collapse">
-            <thead className="bg-[#FAF8F3] border-b border-[#E6E2D6] text-[#8B5E34] font-semibold">
+            <thead className="bg-[#FAF8F3] border-b border-[#E6E2D6] text-[#8B5E34] font-semibold sticky top-0 z-10">
               <tr>
-                <th className="px-4 py-3 text-center w-10">#</th>
-                <th className="px-4 py-3">รหัสสินค้า (SKU)</th>
-                <th className="px-4 py-3">ชื่อสินค้า</th>
-                <th className="px-4 py-3">หมวดหมู่</th>
-                <th className="px-4 py-3 text-right">ทุน</th>
-                <th className="px-4 py-3 text-right">ขาย</th>
-                <th className="px-4 py-3 text-right">คงเหลือ</th>
-                <th className="px-4 py-3">สถานที่เก็บ</th>
+                <th className="px-4 py-2.5 text-center w-10">#</th>
+                <th className="px-4 py-2.5">รหัสสินค้า (SKU)</th>
+                <th className="px-4 py-2.5">ชื่อสินค้า</th>
+                <th className="px-4 py-2.5">หมวดหมู่</th>
+                <th className="px-4 py-2.5 text-right">ทุน</th>
+                <th className="px-4 py-2.5 text-right">ขาย</th>
+                <th className="px-4 py-2.5 text-right">คงเหลือ</th>
+                <th className="px-4 py-2.5">สถานที่เก็บ</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E6E2D6]">
               {products.map((p, idx) => (
                 <tr key={p.id} className="hover:bg-[#FAF8F3]">
-                  <td className="px-4 py-3 text-center font-mono text-[#8B5E34] tabular-nums">{idx + 1}</td>
-                  <td className="px-4 py-3 font-mono text-[#6B665B] tabular-nums">{p.code}</td>
-                  <td className="px-4 py-3 font-semibold text-[#23311D]">{p.name}</td>
-                  <td className="px-4 py-3 text-[#6B665B]">{p.category}</td>
-                  <td className="px-4 py-3 text-right font-mono text-[#6B665B] tabular-nums">฿{p.costPrice}</td>
-                  <td className="px-4 py-3 text-right font-mono font-semibold text-[#5A8F3E] tabular-nums">฿{p.sellingPrice}</td>
-                  <td className="px-4 py-3 text-right font-mono font-bold text-[#263E1A] tabular-nums">
+                  <td className="px-4 py-2.5 text-center font-mono text-[#8B5E34] tabular-nums">{idx + 1}</td>
+                  <td className="px-4 py-2.5 font-mono text-[#6B665B] tabular-nums">{p.code}</td>
+                  <td className="px-4 py-2.5 font-semibold text-[#23311D]">{p.name}</td>
+                  <td className="px-4 py-2.5 text-[#6B665B]">{p.category}</td>
+                  <td className="px-4 py-2.5 text-right font-mono text-[#6B665B] tabular-nums">฿{p.costPrice}</td>
+                  <td className="px-4 py-2.5 text-right font-mono font-semibold text-[#5A8F3E] tabular-nums">฿{p.sellingPrice}</td>
+                  <td className="px-4 py-2.5 text-right font-mono font-bold text-[#263E1A] tabular-nums">
                     {p.quantity} {p.unit}
                   </td>
-                  <td className="px-4 py-3 text-[#6B665B]">{p.location}</td>
+                  <td className="px-4 py-2.5 text-[#6B665B]">{p.location}</td>
                 </tr>
               ))}
             </tbody>
@@ -296,11 +355,11 @@ export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
       </div>
 
       {/* Recent Sync History */}
-      <div className="bg-white rounded-2xl border border-[#E6E2D6] p-5 space-y-3 text-xs">
+      <div className="bg-white rounded-2xl border border-[#E6E2D6] p-4 space-y-2 text-xs">
         <h3 className="font-semibold text-[#263E1A]">ประวัติการซิงค์ล่าสุด</h3>
-        <div className="divide-y divide-[#E6E2D6]">
+        <div className="divide-y divide-[#E6E2D6] max-h-32 overflow-y-auto">
           {syncLogs.map(log => (
-            <div key={log.id} className="py-2.5 flex items-center justify-between gap-2">
+            <div key={log.id} className="py-2 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-[#5A8F3E] shrink-0" />
                 <span className="text-[#23311D]">{log.details}</span>

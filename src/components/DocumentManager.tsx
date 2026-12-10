@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { DocumentInfo, Product, User, DeliveryStatus, Customer, ShippingMethod } from '../types';
+import { DocumentInfo, Product, User, DeliveryStatus, Customer, Supplier, ShippingMethod } from '../types';
 import { DocumentTemplate } from './DocumentTemplate';
 import { exportDocumentsToExcel } from '../utils/excelExport';
 import html2canvas from 'html2canvas';
@@ -19,15 +19,18 @@ import {
   Users,
   UserCheck,
   CopyPlus,
-  Building2
+  Building2,
+  Factory
 } from 'lucide-react';
 
 interface DocumentManagerProps {
   documents: DocumentInfo[];
   products: Product[];
   customers?: Customer[];
+  suppliers?: Supplier[];
   onCreateDocument: (doc: Partial<DocumentInfo>) => void;
   onAddCustomer?: (customer: Omit<Customer, 'id' | 'createdAt'>) => Customer | void;
+  onAddSupplier?: (supplier: Omit<Supplier, 'id' | 'createdAt'>) => Supplier | void;
   onUpdateDeliveryStatus: (docId: string, status: DeliveryStatus, trackingNo?: string, company?: string) => void;
   currentUser: User;
   initialCustomerForDoc?: {
@@ -37,30 +40,47 @@ interface DocumentManagerProps {
   onClearInitialCustomerForDoc?: () => void;
   initialFilterCustomerId?: string | null;
   onClearFilterCustomerId?: () => void;
+  initialSupplierForDoc?: {
+    supplier: Supplier;
+    docType: 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER';
+  } | null;
+  onClearInitialSupplierForDoc?: () => void;
+  initialFilterSupplierId?: string | null;
+  onClearFilterSupplierId?: () => void;
   onNavigateToCustomers?: () => void;
+  onNavigateToSuppliers?: () => void;
 }
 
 export const DocumentManager: React.FC<DocumentManagerProps> = ({
   documents = [],
   products = [],
   customers = [],
+  suppliers = [],
   onCreateDocument,
   onAddCustomer,
+  onAddSupplier,
   onUpdateDeliveryStatus,
   currentUser,
   initialCustomerForDoc,
   onClearInitialCustomerForDoc,
   initialFilterCustomerId,
   onClearFilterCustomerId,
-  onNavigateToCustomers
+  initialSupplierForDoc,
+  onClearInitialSupplierForDoc,
+  initialFilterSupplierId,
+  onClearFilterSupplierId,
+  onNavigateToCustomers,
+  onNavigateToSuppliers
 }) => {
   const safeDocs = documents || [];
   const safeProds = products || [];
   const safeCustomers = customers || [];
+  const safeSuppliers = suppliers || [];
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [typeFilter, setTypeFilter] = useState<'ALL' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT'>('ALL');
+  const [typeFilter, setTypeFilter] = useState<'ALL' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'>('ALL');
   const [customerFilter, setCustomerFilter] = useState<string>('ALL');
+  const [supplierFilter, setSupplierFilter] = useState<string>('ALL');
 
   // Modal States
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -73,9 +93,12 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   const [deliveryCompanyInput, setDeliveryCompanyInput] = useState('KAEN GREEN Cold Chain');
 
   // Create Document Form state
-  const [docType, setDocType] = useState<'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT'>('DELIVERY_NOTE');
+  const [docType, setDocType] = useState<'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'>('DELIVERY_NOTE');
+  const [partyType, setPartyType] = useState<'CUSTOMER' | 'SUPPLIER'>('CUSTOMER');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
+  const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
   const [saveNewCustomerToCrm, setSaveNewCustomerToCrm] = useState<boolean>(true);
+  const [saveNewSupplierToCrm, setSaveNewSupplierToCrm] = useState<boolean>(true);
   const [custName, setCustName] = useState('');
   const [custAddress, setCustAddress] = useState('');
   const [custPhone, setCustPhone] = useState('');
@@ -93,8 +116,10 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   }[]>([]);
   const [notes, setNotes] = useState('');
 
-  // Populate fromCustomer helper
+  // Populate from Customer helper
   const applyCustomerToForm = (customer: Customer) => {
+    setPartyType('CUSTOMER');
+    setSelectedSupplierId('');
     setSelectedCustomerId(customer.id);
     setCustName(customer.name || '');
     setRecipientName(customer.recipientName || customer.name || '');
@@ -104,6 +129,21 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     setShippingMethod(customer.defaultShippingMethod || 'ส่งเอง');
     setNotes(customer.notes || '');
     setSaveNewCustomerToCrm(false);
+  };
+
+  // Populate from Supplier helper
+  const applySupplierToForm = (supplier: Supplier) => {
+    setPartyType('SUPPLIER');
+    setSelectedCustomerId('');
+    setSelectedSupplierId(supplier.id);
+    setCustName(supplier.name || '');
+    setRecipientName(supplier.contactName || supplier.name || '');
+    setCustPhone(supplier.phone || '');
+    setCustTaxId(supplier.taxId || '');
+    setCustAddress(supplier.shippingAddress || '');
+    setShippingMethod(supplier.defaultShippingMethod || 'ส่งเอง');
+    setNotes(supplier.notes || '');
+    setSaveNewSupplierToCrm(false);
   };
 
   // Handle incoming customer from "ออกเอกสารการค้า" button in CustomerManager
@@ -130,17 +170,53 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     }
   }, [initialCustomerForDoc]);
 
+  // Handle incoming supplier from "ออกเอกสารการค้าทันที" button in SupplierManager
+  useEffect(() => {
+    if (initialSupplierForDoc) {
+      setDocType(initialSupplierForDoc.docType);
+      applySupplierToForm(initialSupplierForDoc.supplier);
+      if (selectedItems.length === 0 && safeProds.length > 0) {
+        const firstProd = safeProds[0];
+        const unitCost = initialSupplierForDoc.docType === 'PURCHASE_ORDER' ? firstProd.costPrice : firstProd.sellingPrice;
+        setSelectedItems([
+          {
+            productId: firstProd.id,
+            productCode: firstProd.code,
+            productName: firstProd.name,
+            unit: firstProd.unit,
+            quantity: 1,
+            unitPrice: unitCost,
+            amount: unitCost
+          }
+        ]);
+      }
+      setCreateModalOpen(true);
+      if (onClearInitialSupplierForDoc) onClearInitialSupplierForDoc();
+    }
+  }, [initialSupplierForDoc]);
+
   // Handle incoming customer filter from CustomerManager
   useEffect(() => {
     if (initialFilterCustomerId) {
+      setSupplierFilter('ALL');
       setCustomerFilter(initialFilterCustomerId);
       if (onClearFilterCustomerId) onClearFilterCustomerId();
     }
   }, [initialFilterCustomerId]);
 
+  // Handle incoming supplier filter from SupplierManager
+  useEffect(() => {
+    if (initialFilterSupplierId) {
+      setCustomerFilter('ALL');
+      setSupplierFilter(initialFilterSupplierId);
+      if (onClearFilterSupplierId) onClearFilterSupplierId();
+    }
+  }, [initialFilterSupplierId]);
+
   const handleAddItemRow = () => {
     if (safeProds.length === 0) return;
     const firstProd = safeProds[0];
+    const price = docType === 'PURCHASE_ORDER' ? firstProd.costPrice : firstProd.sellingPrice;
     setSelectedItems(prev => [
       ...prev,
       {
@@ -149,8 +225,8 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
         productName: firstProd.name,
         unit: firstProd.unit,
         quantity: 1,
-        unitPrice: firstProd.sellingPrice,
-        amount: firstProd.sellingPrice
+        unitPrice: price,
+        amount: price
       }
     ]);
   };
@@ -158,6 +234,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   const handleItemProductChange = (index: number, prodId: string) => {
     const prod = products.find(p => p.id === prodId);
     if (!prod) return;
+    const price = docType === 'PURCHASE_ORDER' ? prod.costPrice : prod.sellingPrice;
     setSelectedItems(prev => {
       const next = [...prev];
       next[index] = {
@@ -166,8 +243,8 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
         productName: prod.name,
         unit: prod.unit,
         quantity: 1,
-        unitPrice: prod.sellingPrice,
-        amount: prod.sellingPrice
+        unitPrice: price,
+        amount: price
       };
       return next;
     });
@@ -208,13 +285,34 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     }
   };
 
-  // Duplicate / Convert an existing document to another type (e.g. DO -> INV or REC)
+  const handleSelectSupplierDropdown = (supId: string) => {
+    if (!supId) {
+      setSelectedSupplierId('');
+      setCustName('');
+      setRecipientName('');
+      setCustPhone('');
+      setCustTaxId('');
+      setCustAddress('');
+      setNotes('');
+      setSaveNewSupplierToCrm(true);
+      return;
+    }
+    const found = safeSuppliers.find(s => s.id === supId);
+    if (found) {
+      applySupplierToForm(found);
+    }
+  };
+
+  // Duplicate / Convert an existing document to another type
   const handleDuplicateOrConvertDoc = (
     sourceDoc: DocumentInfo,
-    targetType: 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT'
+    targetType: 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'
   ) => {
     setDocType(targetType);
+    const isSup = sourceDoc.partyType === 'SUPPLIER' || Boolean(sourceDoc.supplierId);
+    setPartyType(isSup ? 'SUPPLIER' : 'CUSTOMER');
     setSelectedCustomerId(sourceDoc.customerId || '');
+    setSelectedSupplierId(sourceDoc.supplierId || '');
     setCustName(sourceDoc.customerName);
     setRecipientName(sourceDoc.recipientName || sourceDoc.customerName);
     setCustPhone(sourceDoc.customerPhone || '');
@@ -223,6 +321,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     setShippingMethod(sourceDoc.shippingMethod || 'ส่งเอง');
     setNotes(sourceDoc.notes ? `อ้างอิงเอกสาร ${sourceDoc.documentNo} · ${sourceDoc.notes}` : `อ้างอิงเอกสาร ${sourceDoc.documentNo}`);
     setSaveNewCustomerToCrm(false);
+    setSaveNewSupplierToCrm(false);
 
     const mappedItems = sourceDoc.items.map(item => {
       const matchedProd = safeProds.find(p => p.code === item.productCode) || safeProds[0];
@@ -244,28 +343,53 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     e.preventDefault();
     if (!custName.trim() || selectedItems.length === 0) return;
 
-    let linkedCustId = selectedCustomerId || undefined;
+    let linkedCustId = partyType === 'CUSTOMER' ? selectedCustomerId || undefined : undefined;
+    let linkedSupId = partyType === 'SUPPLIER' ? selectedSupplierId || undefined : undefined;
 
-    // Check if customer already exists by name if not explicitly selected
-    if (!linkedCustId) {
-      const existingByName = safeCustomers.find(
-        c => c.name.trim().toLowerCase() === custName.trim().toLowerCase()
-      );
-      if (existingByName) {
-        linkedCustId = existingByName.id;
-      } else if (saveNewCustomerToCrm && onAddCustomer) {
-        const created = onAddCustomer({
-          name: custName.trim(),
-          recipientName: recipientName.trim() || custName.trim(),
-          customerType: 'B2B_HORECA',
-          defaultShippingMethod: shippingMethod,
-          phone: custPhone.trim() || undefined,
-          taxId: custTaxId.trim() || undefined,
-          address: custAddress.trim() || undefined,
-          notes: notes.trim() || undefined
-        });
-        if (created && typeof created === 'object' && 'id' in created) {
-          linkedCustId = created.id;
+    if (partyType === 'CUSTOMER') {
+      if (!linkedCustId) {
+        const existingByName = safeCustomers.find(
+          c => c.name.trim().toLowerCase() === custName.trim().toLowerCase()
+        );
+        if (existingByName) {
+          linkedCustId = existingByName.id;
+        } else if (saveNewCustomerToCrm && onAddCustomer) {
+          const created = onAddCustomer({
+            name: custName.trim(),
+            recipientName: recipientName.trim() || custName.trim(),
+            customerType: 'B2B_HORECA',
+            defaultShippingMethod: shippingMethod,
+            phone: custPhone.trim() || undefined,
+            taxId: custTaxId.trim() || undefined,
+            address: custAddress.trim() || undefined,
+            notes: notes.trim() || undefined
+          });
+          if (created && typeof created === 'object' && 'id' in created) {
+            linkedCustId = created.id;
+          }
+        }
+      }
+    } else {
+      if (!linkedSupId) {
+        const existingByName = safeSuppliers.find(
+          s => s.name.trim().toLowerCase() === custName.trim().toLowerCase()
+        );
+        if (existingByName) {
+          linkedSupId = existingByName.id;
+        } else if (saveNewSupplierToCrm && onAddSupplier) {
+          const created = onAddSupplier({
+            name: custName.trim(),
+            contactName: recipientName.trim() || custName.trim(),
+            supplierType: 'FARM_GAP',
+            defaultShippingMethod: shippingMethod,
+            phone: custPhone.trim() || undefined,
+            taxId: custTaxId.trim() || undefined,
+            shippingAddress: custAddress.trim() || 'ขอนแก่น',
+            notes: notes.trim() || undefined
+          });
+          if (created && typeof created === 'object' && 'id' in created) {
+            linkedSupId = created.id;
+          }
         }
       }
     }
@@ -274,14 +398,23 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     const tax = Number((subtotal * 0.07).toFixed(2));
     const totalAmount = Number((subtotal + tax).toFixed(2));
 
-    const prefix = docType === 'DELIVERY_NOTE' ? 'DO' : docType === 'BILLING_NOTE' ? 'INV' : 'REC';
+    const prefix =
+      docType === 'DELIVERY_NOTE'
+        ? 'DO'
+        : docType === 'BILLING_NOTE'
+        ? 'INV'
+        : docType === 'PURCHASE_ORDER'
+        ? 'PO'
+        : 'REC';
     const docNo = `${prefix}-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(100 + Math.random() * 900)}`;
 
     onCreateDocument({
       id: `doc-${Date.now()}`,
       documentNo: docNo,
       type: docType,
+      partyType,
       customerId: linkedCustId,
+      supplierId: linkedSupId,
       customerName: custName.trim(),
       customerAddress: custAddress.trim() || undefined,
       customerPhone: custPhone.trim() || undefined,
@@ -301,6 +434,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
 
     setCreateModalOpen(false);
     setSelectedCustomerId('');
+    setSelectedSupplierId('');
     setCustName('');
     setCustAddress('');
     setCustPhone('');
@@ -335,7 +469,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
       try {
         await navigator.share({
           title: `เอกสาร ${doc.documentNo} - ${doc.customerName}`,
-          text: `ใบส่งของ/วางบิล เลขที่ ${doc.documentNo} ยอดรวม ฿${doc.totalAmount.toLocaleString()}`,
+          text: `เอกสารการค้า เลขที่ ${doc.documentNo} ยอดรวม ฿${doc.totalAmount.toLocaleString()}`,
           url: window.location.href
         });
       } catch (err) {
@@ -362,73 +496,130 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
       );
     }
 
-    return matchesSearch && matchesType && matchesCustomer;
+    let matchesSupplier = true;
+    if (supplierFilter !== 'ALL') {
+      const selectedSup = safeSuppliers.find(s => s.id === supplierFilter);
+      matchesSupplier = Boolean(
+        d.supplierId === supplierFilter ||
+          (selectedSup &&
+            d.customerName.trim().toLowerCase() === selectedSup.name.trim().toLowerCase())
+      );
+    }
+
+    return matchesSearch && matchesType && matchesCustomer && matchesSupplier;
   });
 
+  const getDocTypeLabelTH = (type: DocumentInfo['type']) => {
+    switch (type) {
+      case 'DELIVERY_NOTE':
+        return 'ใบส่งของ';
+      case 'BILLING_NOTE':
+        return 'ใบวางบิล';
+      case 'PURCHASE_ORDER':
+        return 'ใบสั่งซื้อ/รับสินค้า (Supplier)';
+      case 'RECEIPT':
+        return 'ใบเสร็จรับเงิน';
+    }
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* Top Controls Header */}
-      <div className="bg-white p-5 rounded-2xl border border-[#E6E2D6] space-y-4">
-        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1">
+      <div className="bg-white p-4 rounded-2xl border border-[#E6E2D6] space-y-3">
+        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2.5">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1 flex-wrap">
             {/* Search Box */}
-            <div className="relative flex-1 max-w-md">
-              <Search className="w-4 h-4 text-[#8B5E34] absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <div className="relative flex-1 min-w-[200px] max-w-xs">
+              <Search className="w-4 h-4 text-[#8B5E34] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                placeholder="ค้นหาเลขที่เอกสาร, ชื่อลูกค้า หรือ ชื่อผู้รับสินค้า..."
+                placeholder="ค้นหาเลขที่เอกสาร, ลูกค้า, Supplier..."
                 value={searchTerm}
                 onChange={e => setSearchTerm(e.target.value)}
-                className="w-full pl-10 pr-4 py-2 text-xs bg-[#F7F5EF] border border-[#E6E2D6] rounded-xl focus:outline-none focus:border-[#5A8F3E] text-[#23311D]"
+                className="w-full pl-9 pr-3 py-2 text-xs bg-[#F7F5EF] border border-[#E6E2D6] rounded-xl focus:outline-none focus:border-[#5A8F3E] text-[#23311D]"
               />
             </div>
 
-            {/* Filter by Linked Customer / Recipient */}
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1 sm:w-64">
-                <Users className="w-3.5 h-3.5 text-[#5A8F3E] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <select
-                  value={customerFilter}
-                  onChange={e => setCustomerFilter(e.target.value)}
-                  className="w-full pl-9 pr-3 py-2 text-xs bg-[#F7F5EF] border border-[#E6E2D6] rounded-xl font-medium text-[#23311D] focus:outline-none focus:border-[#5A8F3E]"
-                >
-                  <option value="ALL">ลูกค้า / ผู้รับสินค้าทั้งหมด ({safeCustomers.length} ราย)</option>
-                  {safeCustomers.map(c => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} {c.recipientName ? `(ผู้รับ: ${c.recipientName})` : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {customerFilter !== 'ALL' && (
-                <button
-                  onClick={() => setCustomerFilter('ALL')}
-                  className="px-2.5 py-2 text-xs text-[#8B5E34] hover:text-[#23311D] bg-[#F7F5EF] rounded-xl border border-[#E6E2D6]"
-                  title="ล้างตัวกรองลูกค้า"
-                >
-                  ล้าง
-                </button>
-              )}
+            {/* Filter by Linked Customer */}
+            <div className="relative sm:w-52">
+              <Users className="w-3.5 h-3.5 text-[#5A8F3E] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <select
+                value={customerFilter}
+                onChange={e => {
+                  setCustomerFilter(e.target.value);
+                  if (e.target.value !== 'ALL') setSupplierFilter('ALL');
+                }}
+                className="w-full pl-8 pr-3 py-2 text-xs bg-[#F7F5EF] border border-[#E6E2D6] rounded-xl font-medium text-[#23311D] focus:outline-none focus:border-[#5A8F3E]"
+              >
+                <option value="ALL">ลูกค้า / ผู้รับสินค้าทั้งหมด ({safeCustomers.length})</option>
+                {safeCustomers.map(c => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
             </div>
+
+            {/* Filter by Linked Supplier */}
+            <div className="relative sm:w-52">
+              <Factory className="w-3.5 h-3.5 text-[#8B5E34] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <select
+                value={supplierFilter}
+                onChange={e => {
+                  setSupplierFilter(e.target.value);
+                  if (e.target.value !== 'ALL') setCustomerFilter('ALL');
+                }}
+                className="w-full pl-8 pr-3 py-2 text-xs bg-[#F7F5EF] border border-[#E6E2D6] rounded-xl font-medium text-[#23311D] focus:outline-none focus:border-[#5A8F3E]"
+              >
+                <option value="ALL">ผู้จัดส่งสินค้า Supplier ({safeSuppliers.length})</option>
+                {safeSuppliers.map(s => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {(customerFilter !== 'ALL' || supplierFilter !== 'ALL') && (
+              <button
+                onClick={() => {
+                  setCustomerFilter('ALL');
+                  setSupplierFilter('ALL');
+                }}
+                className="px-2.5 py-2 text-xs text-[#8B5E34] hover:text-[#23311D] bg-[#F7F5EF] rounded-xl border border-[#E6E2D6]"
+              >
+                ล้างตัวกรอง
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 justify-end">
             {onNavigateToCustomers && (
               <button
                 onClick={onNavigateToCustomers}
-                className="flex items-center gap-1.5 px-3.5 py-2 border border-[#E6E2D6] bg-[#F7F5EF] text-[#263E1A] hover:bg-[#EFECE2] rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                className="flex items-center gap-1.5 px-3 py-2 border border-[#E6E2D6] bg-[#F7F5EF] text-[#263E1A] hover:bg-[#EFECE2] rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0"
               >
                 <Users className="w-3.5 h-3.5 text-[#5A8F3E]" />
-                <span>จัดการลูกค้า/ผู้รับสินค้า ({safeCustomers.length})</span>
+                <span>ลูกค้า ({safeCustomers.length})</span>
+              </button>
+            )}
+
+            {onNavigateToSuppliers && (
+              <button
+                onClick={onNavigateToSuppliers}
+                className="flex items-center gap-1.5 px-3 py-2 border border-[#E6E2D6] bg-[#F7F5EF] text-[#263E1A] hover:bg-[#EFECE2] rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+              >
+                <Factory className="w-3.5 h-3.5 text-[#8B5E34]" />
+                <span>Supplier ({safeSuppliers.length})</span>
               </button>
             )}
 
             <button
               onClick={() => exportDocumentsToExcel(documents)}
-              className="flex items-center gap-1.5 px-3.5 py-2 border border-[#E6E2D6] text-[#23311D] hover:bg-[#F7F5EF] rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+              className="flex items-center gap-1.5 px-3 py-2 border border-[#E6E2D6] text-[#23311D] hover:bg-[#F7F5EF] rounded-xl text-xs font-medium transition-colors whitespace-nowrap shrink-0"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-[#5A8F3E]" />
-              <span>ส่งออก Excel</span>
+              <span>Excel</span>
             </button>
 
             <button
@@ -445,10 +636,10 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
         </div>
 
         {/* Document Type Segmented Tabs */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs border-t border-[#E6E2D6] pt-3.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs border-t border-[#E6E2D6] pt-3">
           <button
             onClick={() => setTypeFilter('ALL')}
-            className={`px-3.5 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors ${
+            className={`px-3 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors ${
               typeFilter === 'ALL'
                 ? 'bg-[#5A8F3E] text-white'
                 : 'bg-[#F7F5EF] text-[#6B665B] hover:text-[#23311D]'
@@ -458,27 +649,27 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
           </button>
           <button
             onClick={() => setTypeFilter('DELIVERY_NOTE')}
-            className={`px-3.5 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors ${
+            className={`px-3 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors ${
               typeFilter === 'DELIVERY_NOTE'
                 ? 'bg-[#5A8F3E] text-white'
                 : 'bg-[#F7F5EF] text-[#6B665B] hover:text-[#23311D]'
             }`}
           >
-            ใบส่งของ (Delivery Note)
+            ใบส่งของ (Delivery)
           </button>
           <button
             onClick={() => setTypeFilter('BILLING_NOTE')}
-            className={`px-3.5 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors ${
+            className={`px-3 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors ${
               typeFilter === 'BILLING_NOTE'
                 ? 'bg-[#5A8F3E] text-white'
                 : 'bg-[#F7F5EF] text-[#6B665B] hover:text-[#23311D]'
             }`}
           >
-            ใบวางบิล (Billing Note)
+            ใบวางบิล (Billing)
           </button>
           <button
             onClick={() => setTypeFilter('RECEIPT')}
-            className={`px-3.5 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors ${
+            className={`px-3 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors ${
               typeFilter === 'RECEIPT'
                 ? 'bg-[#5A8F3E] text-white'
                 : 'bg-[#F7F5EF] text-[#6B665B] hover:text-[#23311D]'
@@ -486,58 +677,88 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
           >
             ใบเสร็จรับเงิน (Receipt)
           </button>
+          <button
+            onClick={() => setTypeFilter('PURCHASE_ORDER')}
+            className={`px-3 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors ${
+              typeFilter === 'PURCHASE_ORDER'
+                ? 'bg-[#5A8F3E] text-white'
+                : 'bg-[#F7F5EF] text-[#6B665B] hover:text-[#23311D]'
+            }`}
+          >
+            ใบสั่งซื้อ/รับสินค้า Supplier (PO)
+          </button>
         </div>
       </div>
 
       {/* Documents List Table */}
       <div className="bg-white rounded-2xl border border-[#E6E2D6] overflow-x-auto">
         {filteredDocs.length === 0 ? (
-          <div className="p-12 text-center text-[#8B5E34] space-y-2">
-            <FileText className="w-10 h-10 mx-auto text-[#8B5E34]/50" />
+          <div className="p-10 text-center text-[#8B5E34] space-y-2">
+            <FileText className="w-9 h-9 mx-auto text-[#8B5E34]/50" />
             <p className="font-semibold text-[#263E1A] text-sm">ไม่พบเอกสารการค้าในระบบ</p>
-            <p className="text-xs text-[#6B665B]">กดปุ่มออกเอกสารการค้าใหม่เพื่อสร้างใบส่งของ ใบวางบิล หรือใบเสร็จรับเงิน</p>
+            <p className="text-xs text-[#6B665B]">กดปุ่มออกเอกสารการค้าใหม่เพื่อสร้างใบส่งของ ใบวางบิล ใบเสร็จรับเงิน หรือใบสั่งซื้อ Supplier</p>
           </div>
         ) : (
           <table className="w-full text-xs text-left border-collapse">
             <thead className="bg-[#FAF8F3] border-b border-[#E6E2D6]">
               <tr className="text-[#8B5E34] font-semibold">
-                <th className="px-5 py-3.5">เลขที่เอกสาร</th>
-                <th className="px-5 py-3.5">ประเภท</th>
-                <th className="px-5 py-3.5">ลูกค้า / ผู้รับสินค้า (เชื่อมโยง CRM)</th>
-                <th className="px-5 py-3.5">วันที่ออก</th>
-                <th className="px-5 py-3.5 text-right">ยอดสุทธิ</th>
-                <th className="px-5 py-3.5 text-center">สถานะจัดส่ง</th>
-                <th className="px-5 py-3.5 text-right">จัดการ / ออกบิลต่อเนื่อง</th>
+                <th className="px-4 py-3">เลขที่เอกสาร</th>
+                <th className="px-4 py-3">ประเภท</th>
+                <th className="px-4 py-3">ลูกค้า / ผู้จัดส่งสินค้า (เชื่อมโยง CRM)</th>
+                <th className="px-4 py-3">วันที่ออก</th>
+                <th className="px-4 py-3 text-right">ยอดสุทธิ</th>
+                <th className="px-4 py-3 text-center">สถานะจัดส่ง</th>
+                <th className="px-4 py-3 text-right">จัดการ / ออกบิลต่อเนื่อง</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E6E2D6]">
               {filteredDocs.map(doc => {
                 const isDelivered = doc.deliveryStatus === 'DELIVERED';
                 const isInTransit = doc.deliveryStatus === 'IN_TRANSIT';
-                const linkedCust = safeCustomers.find(
-                  c =>
-                    c.id === doc.customerId ||
-                    c.name.trim().toLowerCase() === doc.customerName.trim().toLowerCase()
+                const linkedSup = safeSuppliers.find(
+                  s =>
+                    s.id === doc.supplierId ||
+                    (doc.partyType === 'SUPPLIER' &&
+                      s.name.trim().toLowerCase() === doc.customerName.trim().toLowerCase())
                 );
+                const linkedCust = !linkedSup
+                  ? safeCustomers.find(
+                      c =>
+                        c.id === doc.customerId ||
+                        c.name.trim().toLowerCase() === doc.customerName.trim().toLowerCase()
+                    )
+                  : undefined;
 
                 return (
                   <tr key={doc.id} className="hover:bg-[#FAF8F3] transition-colors">
-                    <td className="px-5 py-3.5 font-mono font-semibold text-[#263E1A] tabular-nums whitespace-nowrap">
+                    <td className="px-4 py-3 font-mono font-semibold text-[#263E1A] tabular-nums whitespace-nowrap">
                       {doc.documentNo}
                     </td>
-                    <td className="px-5 py-3.5 text-[#8B5E34] font-medium whitespace-nowrap">
-                      {doc.type === 'DELIVERY_NOTE'
-                        ? 'ใบส่งของ'
-                        : doc.type === 'BILLING_NOTE'
-                        ? 'ใบวางบิล'
-                        : 'ใบเสร็จรับเงิน'}
+                    <td className="px-4 py-3 text-[#8B5E34] font-medium whitespace-nowrap">
+                      {getDocTypeLabelTH(doc.type)}
                     </td>
-                    <td className="px-5 py-3.5">
-                      <div className="flex items-center gap-1.5">
-                        <p className="font-semibold text-[#23311D] text-sm">{doc.customerName}</p>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <p className="font-semibold text-[#23311D] text-xs">{doc.customerName}</p>
+                        {linkedSup && (
+                          <button
+                            onClick={() => {
+                              setCustomerFilter('ALL');
+                              setSupplierFilter(linkedSup.id);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FAF8F3] hover:bg-[#EFECE2] text-[#8B5E34] border border-[#E6E2D6] text-[10px] font-medium"
+                            title="คลิกเพื่อดูเอกสารทั้งหมดของ Supplier รายนี้"
+                          >
+                            <Factory className="w-3 h-3" />
+                            <span>เชื่อมโยง Supplier</span>
+                          </button>
+                        )}
                         {linkedCust && (
                           <button
-                            onClick={() => setCustomerFilter(linkedCust.id)}
+                            onClick={() => {
+                              setSupplierFilter('ALL');
+                              setCustomerFilter(linkedCust.id);
+                            }}
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#5A8F3E] border border-[#E6E2D6] text-[10px] font-medium"
                             title="คลิกเพื่อดูเอกสารทั้งหมดของลูกค้ารายนี้"
                           >
@@ -547,18 +768,22 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#6B665B] mt-0.5">
-                        {doc.recipientName && <span>ผู้รับสินค้า: {doc.recipientName}</span>}
+                        {doc.recipientName && (
+                          <span>
+                            {linkedSup || doc.partyType === 'SUPPLIER' ? 'ผู้ติดต่อ:' : 'ผู้รับสินค้า:'} {doc.recipientName}
+                          </span>
+                        )}
                         {doc.customerPhone && <span className="font-mono">โทร: {doc.customerPhone}</span>}
                         {doc.shippingMethod && <span className="text-[#8B5E34]">({doc.shippingMethod})</span>}
                       </div>
                     </td>
-                    <td className="px-5 py-3.5 text-[#6B665B] font-mono tabular-nums whitespace-nowrap">
+                    <td className="px-4 py-3 text-[#6B665B] font-mono tabular-nums whitespace-nowrap">
                       {new Date(doc.issuedAt).toLocaleDateString('th-TH')}
                     </td>
-                    <td className="px-5 py-3.5 text-right font-mono font-bold text-[#5A8F3E] text-sm tabular-nums whitespace-nowrap">
+                    <td className="px-4 py-3 text-right font-mono font-bold text-[#5A8F3E] text-xs tabular-nums whitespace-nowrap">
                       ฿{doc.totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
                     </td>
-                    <td className="px-5 py-3.5 text-center whitespace-nowrap">
+                    <td className="px-4 py-3 text-center whitespace-nowrap">
                       <button
                         onClick={() => {
                           setStatusUpdateDoc(doc);
@@ -566,7 +791,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                           setTrackingNoInput(doc.trackingNo || '');
                           setDeliveryCompanyInput(doc.deliveryCompany || 'KAEN GREEN Cold Chain');
                         }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium bg-[#F7F5EF] hover:bg-[#EFECE2] border border-[#E6E2D6] text-[#263E1A] transition-colors"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[#F7F5EF] hover:bg-[#EFECE2] border border-[#E6E2D6] text-[#263E1A] transition-colors"
                       >
                         <Truck className="w-3.5 h-3.5 text-[#5A8F3E]" />
                         <span>
@@ -574,7 +799,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                         </span>
                       </button>
                     </td>
-                    <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
                       <div className="flex items-center justify-end gap-1">
                         <button
                           onClick={() => setPreviewDoc(doc)}
@@ -590,18 +815,15 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                             onClick={() =>
                               handleDuplicateOrConvertDoc(
                                 doc,
-                                doc.type === 'DELIVERY_NOTE' ? 'BILLING_NOTE' : 'RECEIPT'
+                                doc.type === 'DELIVERY_NOTE' || doc.type === 'PURCHASE_ORDER'
+                                  ? 'BILLING_NOTE'
+                                  : 'RECEIPT'
                               )
                             }
                             className="px-2.5 py-1.5 text-xs font-medium text-[#5A8F3E] bg-[#F7F5EF] hover:bg-[#EFECE2] rounded-lg inline-flex items-center gap-1 border border-[#E6E2D6]"
-                            title={
-                              doc.type === 'DELIVERY_NOTE'
-                                ? 'สร้างใบวางบิลต่อจากใบส่งของนี้'
-                                : 'สร้างใบเสร็จรับเงินต่อจากใบวางบิลนี้'
-                            }
                           >
                             <CopyPlus className="w-3.5 h-3.5" />
-                            <span>{doc.type === 'DELIVERY_NOTE' ? 'ออกใบวางบิล' : 'ออกใบเสร็จ'}</span>
+                            <span>{doc.type === 'BILLING_NOTE' ? 'ออกใบเสร็จ' : 'ออกใบวางบิล'}</span>
                           </button>
                         )}
 
@@ -629,14 +851,14 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
         )}
       </div>
 
-      {/* Create New Commercial Document Modal (with Customer & Recipient Linker) */}
+      {/* Create New Commercial Document Modal (Customer or Supplier Linker) */}
       {createModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#23311D]/60 backdrop-blur-sm p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-[#E6E2D6] my-8 text-xs">
             <div className="flex justify-between items-center pb-3 border-b border-[#E6E2D6]">
               <h3 className="font-bold text-[#263E1A] text-base flex items-center gap-2">
                 <FileText className="w-5 h-5 text-[#5A8F3E]" />
-                <span>ออกเอกสารการค้า KAEN GREEN (เชื่อมโยงข้อมูลลูกค้า/ผู้รับสินค้า)</span>
+                <span>ออกเอกสารการค้า KAEN GREEN (เชื่อมโยงลูกค้า / ผู้จัดส่งสินค้า Supplier)</span>
               </h3>
               <button onClick={() => setCreateModalOpen(false)}>
                 <X className="w-4 h-4 text-[#8B5E34]" />
@@ -647,94 +869,152 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
               {/* Step 1: Document Type */}
               <div>
                 <label className="font-semibold text-[#23311D] block mb-1.5">1. เลือกประเภทเอกสารการค้า</label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <button
                     type="button"
                     onClick={() => setDocType('DELIVERY_NOTE')}
-                    className={`p-2.5 rounded-xl border font-medium text-center transition-colors ${
+                    className={`p-2 rounded-xl border font-medium text-center transition-colors ${
                       docType === 'DELIVERY_NOTE'
                         ? 'bg-[#5A8F3E] text-white border-[#5A8F3E]'
                         : 'bg-[#F7F5EF] text-[#23311D] border-[#E6E2D6]'
                     }`}
                   >
-                    ใบส่งของ (Delivery)
+                    ใบส่งของ (DO)
                   </button>
                   <button
                     type="button"
                     onClick={() => setDocType('BILLING_NOTE')}
-                    className={`p-2.5 rounded-xl border font-medium text-center transition-colors ${
+                    className={`p-2 rounded-xl border font-medium text-center transition-colors ${
                       docType === 'BILLING_NOTE'
                         ? 'bg-[#5A8F3E] text-white border-[#5A8F3E]'
                         : 'bg-[#F7F5EF] text-[#23311D] border-[#E6E2D6]'
                     }`}
                   >
-                    ใบวางบิล (Billing)
+                    ใบวางบิล (INV)
                   </button>
                   <button
                     type="button"
                     onClick={() => setDocType('RECEIPT')}
-                    className={`p-2.5 rounded-xl border font-medium text-center transition-colors ${
+                    className={`p-2 rounded-xl border font-medium text-center transition-colors ${
                       docType === 'RECEIPT'
                         ? 'bg-[#5A8F3E] text-white border-[#5A8F3E]'
                         : 'bg-[#F7F5EF] text-[#23311D] border-[#E6E2D6]'
                     }`}
                   >
-                    ใบเสร็จรับเงิน (Receipt)
+                    ใบเสร็จรับเงิน (REC)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDocType('PURCHASE_ORDER');
+                      setPartyType('SUPPLIER');
+                    }}
+                    className={`p-2 rounded-xl border font-medium text-center transition-colors ${
+                      docType === 'PURCHASE_ORDER'
+                        ? 'bg-[#5A8F3E] text-white border-[#5A8F3E]'
+                        : 'bg-[#F7F5EF] text-[#23311D] border-[#E6E2D6]'
+                    }`}
+                  >
+                    สั่งซื้อ/รับ Supplier (PO)
                   </button>
                 </div>
               </div>
 
-              {/* Step 2: Customer & Recipient Database Selector */}
+              {/* Step 2: Party Selector (Customer OR Supplier) */}
               <div className="bg-[#FAF8F3] p-4 rounded-xl border border-[#E6E2D6] space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <label className="font-bold text-[#263E1A] flex items-center gap-1.5">
-                    <Building2 className="w-4 h-4 text-[#5A8F3E]" />
-                    <span>2. ดึงข้อมูลจากฐานข้อมูลลูกค้า / ผู้รับสินค้า</span>
+                    {partyType === 'SUPPLIER' ? (
+                      <Factory className="w-4 h-4 text-[#8B5E34]" />
+                    ) : (
+                      <Building2 className="w-4 h-4 text-[#5A8F3E]" />
+                    )}
+                    <span>2. ประเภทคู่ค้าและดึงข้อมูลจากฐานข้อมูล</span>
                   </label>
-                  {selectedCustomerId && (
-                    <span className="text-[11px] font-semibold text-[#5A8F3E] flex items-center gap-1">
-                      <UserCheck className="w-3.5 h-3.5" />
-                      <span>เชื่อมโยงข้อมูลลูกค้าเรียบร้อย</span>
-                    </span>
-                  )}
+
+                  <div className="flex bg-white p-0.5 rounded-lg border border-[#E6E2D6]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPartyType('CUSTOMER');
+                        setSelectedSupplierId('');
+                      }}
+                      className={`px-3 py-1 rounded-md font-medium transition-colors ${
+                        partyType === 'CUSTOMER' ? 'bg-[#5A8F3E] text-white' : 'text-[#6B665B]'
+                      }`}
+                    >
+                      ลูกค้า / ผู้รับสินค้า
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPartyType('SUPPLIER');
+                        setSelectedCustomerId('');
+                      }}
+                      className={`px-3 py-1 rounded-md font-medium transition-colors ${
+                        partyType === 'SUPPLIER' ? 'bg-[#8B5E34] text-white' : 'text-[#6B665B]'
+                      }`}
+                    >
+                      ผู้จัดส่งสินค้า (Supplier)
+                    </button>
+                  </div>
                 </div>
 
-                <select
-                  value={selectedCustomerId}
-                  onChange={e => handleSelectCustomerDropdown(e.target.value)}
-                  className="w-full p-2.5 bg-white border border-[#5A8F3E] rounded-xl font-medium text-[#23311D] focus:outline-none"
-                >
-                  <option value="">-- กรอกข้อมูลลูกค้าใหม่ หรือ เลือกจากรายชื่อลูกค้าในระบบ ({safeCustomers.length} ราย) --</option>
-                  {safeCustomers.map(c => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} {c.recipientName ? `· ผู้รับสินค้า: ${c.recipientName}` : ''} {c.phone ? `(${c.phone})` : ''}
-                    </option>
-                  ))}
-                </select>
+                {partyType === 'CUSTOMER' ? (
+                  <select
+                    value={selectedCustomerId}
+                    onChange={e => handleSelectCustomerDropdown(e.target.value)}
+                    className="w-full p-2.5 bg-white border border-[#5A8F3E] rounded-xl font-medium text-[#23311D] focus:outline-none"
+                  >
+                    <option value="">-- กรอกข้อมูลลูกค้าใหม่ หรือ เลือกจากรายชื่อลูกค้าในระบบ ({safeCustomers.length} ราย) --</option>
+                    {safeCustomers.map(c => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} {c.recipientName ? `· ผู้รับสินค้า: ${c.recipientName}` : ''} {c.phone ? `(${c.phone})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <select
+                    value={selectedSupplierId}
+                    onChange={e => handleSelectSupplierDropdown(e.target.value)}
+                    className="w-full p-2.5 bg-white border border-[#8B5E34] rounded-xl font-medium text-[#23311D] focus:outline-none"
+                  >
+                    <option value="">-- กรอกผู้จัดส่งใหม่ หรือ เลือกจากรายชื่อ Supplier ({safeSuppliers.length} ราย) --</option>
+                    {safeSuppliers.map(s => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} {s.contactName ? `· ผู้ติดต่อ: ${s.contactName}` : ''} {s.phone ? `(${s.phone})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                   <div>
                     <label className="font-semibold text-[#23311D] block mb-1">
-                      ชื่อลูกค้า / โรงแรม / ร้านอาหาร *
+                      {partyType === 'SUPPLIER'
+                        ? 'ชื่อผู้จัดส่งสินค้า / ฟาร์ม / บริษัท (Supplier) *'
+                        : 'ชื่อลูกค้า / โรงแรม / ร้านอาหาร *'}
                     </label>
                     <input
                       type="text"
                       required
-                      placeholder="เช่น โรงแรม Ad Lib Khon Kaen"
+                      placeholder={
+                        partyType === 'SUPPLIER'
+                          ? 'เช่น วิสาหกิจชุมชนผักปลอดภัยไทขอนแก่น'
+                          : 'เช่น โรงแรม Ad Lib Khon Kaen'
+                      }
                       value={custName}
-                      onChange={e => {
-                        setCustName(e.target.value);
-                      }}
+                      onChange={e => setCustName(e.target.value)}
                       className="w-full p-2.5 bg-white border border-[#E6E2D6] rounded-xl focus:outline-none focus:border-[#5A8F3E]"
                     />
                   </div>
                   <div>
                     <label className="font-semibold text-[#23311D] block mb-1">
-                      ชื่อผู้รับสินค้า / ผู้รับมอบสินค้า *
+                      {partyType === 'SUPPLIER' ? 'ชื่อผู้ติดต่อ / พนักงานจัดส่ง' : 'ชื่อผู้รับสินค้า / ผู้รับมอบสินค้า'}
                     </label>
                     <input
                       type="text"
-                      placeholder="เช่น เชฟกิตติ / แผนกจัดซื้อ"
+                      placeholder={partyType === 'SUPPLIER' ? 'เช่น คุณสุชาติ แสนดี' : 'เช่น เชฟกิตติ / แผนกจัดซื้อ'}
                       value={recipientName}
                       onChange={e => setRecipientName(e.target.value)}
                       className="w-full p-2.5 bg-white border border-[#E6E2D6] rounded-xl focus:outline-none focus:border-[#5A8F3E]"
@@ -772,13 +1052,15 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                     >
                       <option value="ส่งเอง">ส่งเอง (KAEN GREEN Cold Chain)</option>
                       <option value="ขนส่งเอกชน">ขนส่งเอกชน</option>
-                      <option value="ลูกค้ารับเอง">ลูกค้ารับเอง</option>
+                      <option value="ลูกค้ารับเอง">ลูกค้ารับเอง / รับหน้าฟาร์ม</option>
                     </select>
                   </div>
                 </div>
 
                 <div>
-                  <label className="font-semibold text-[#23311D] block mb-1">ที่อยู่จัดส่ง / ที่อยู่ออกบิล</label>
+                  <label className="font-semibold text-[#23311D] block mb-1">
+                    {partyType === 'SUPPLIER' ? 'ที่อยู่จัดส่งสินค้า / สถานที่รับ-ส่ง (Supplier)' : 'ที่อยู่จัดส่ง / ที่อยู่ออกบิล'}
+                  </label>
                   <input
                     type="text"
                     placeholder="ถนนศรีจันทร์ ต.ในเมือง อ.เมือง จ.ขอนแก่น 40000"
@@ -788,7 +1070,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                   />
                 </div>
 
-                {!selectedCustomerId && custName.trim() !== '' && (
+                {partyType === 'CUSTOMER' && !selectedCustomerId && custName.trim() !== '' && (
                   <label className="flex items-center gap-2 pt-1 cursor-pointer text-[#263E1A] font-medium">
                     <input
                       type="checkbox"
@@ -797,6 +1079,18 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                       className="rounded accent-[#5A8F3E]"
                     />
                     <span>บันทึกข้อมูลลูกค้าและผู้รับสินค้ารายนี้เข้าสู่เมนู &ldquo;ลูกค้า / ผู้รับสินค้า&rdquo; อัตโนมัติ</span>
+                  </label>
+                )}
+
+                {partyType === 'SUPPLIER' && !selectedSupplierId && custName.trim() !== '' && (
+                  <label className="flex items-center gap-2 pt-1 cursor-pointer text-[#263E1A] font-medium">
+                    <input
+                      type="checkbox"
+                      checked={saveNewSupplierToCrm}
+                      onChange={e => setSaveNewSupplierToCrm(e.target.checked)}
+                      className="rounded accent-[#5A8F3E]"
+                    />
+                    <span>บันทึกข้อมูลผู้จัดส่งและที่อยู่จัดส่งเข้าสู่เมนู &ldquo;ผู้จัดส่งสินค้า (Supplier)&rdquo; อัตโนมัติ</span>
                   </label>
                 )}
               </div>
@@ -815,7 +1109,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                   </button>
                 </div>
 
-                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
                   {selectedItems.map((item, idx) => (
                     <div
                       key={idx}
@@ -828,7 +1122,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                       >
                         {products.map(p => (
                           <option key={p.id} value={p.id}>
-                            [{p.code}] {p.name} (฿{p.sellingPrice})
+                            [{p.code}] {p.name} (฿{docType === 'PURCHASE_ORDER' ? p.costPrice : p.sellingPrice})
                           </option>
                         ))}
                       </select>
@@ -861,7 +1155,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                 <label className="font-semibold text-[#23311D] block mb-1">หมายเหตุเพิ่มเติมในเอกสาร</label>
                 <input
                   type="text"
-                  placeholder="เช่น ส่งมอบที่จุดรับของห้องครัวหลักก่อน 08:00 น."
+                  placeholder="เช่น ส่งมอบที่จุดรับของคลังเย็นก่อน 08:00 น."
                   value={notes}
                   onChange={e => setNotes(e.target.value)}
                   className="w-full p-2.5 bg-[#F7F5EF] border border-[#E6E2D6] rounded-xl focus:outline-none focus:border-[#5A8F3E]"
@@ -975,7 +1269,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                 >
                   <option value="PREPARING">กำลังคัดและบรรจุผักสด (Preparing)</option>
                   <option value="IN_TRANSIT">กำลังจัดส่ง Cold Chain (In Transit)</option>
-                  <option value="DELIVERED">จัดส่งถึงมือลูกค้าแล้ว (Delivered)</option>
+                  <option value="DELIVERED">จัดส่งสำเร็จแล้ว (Delivered)</option>
                   <option value="CANCELLED">ยกเลิกรายการ (Cancelled)</option>
                 </select>
               </div>

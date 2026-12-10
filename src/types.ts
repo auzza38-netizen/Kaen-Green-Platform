@@ -1,5 +1,19 @@
 export type Role = 'admin' | 'member';
 
+export const MASTER_ADMIN_EMAIL = 'auzza38@gmail.com';
+
+export type AppTabId =
+  | 'inventory'
+  | 'pos'
+  | 'customers'
+  | 'suppliers'
+  | 'documents'
+  | 'delivery'
+  | 'reports'
+  | 'workspace'
+  | 'ai'
+  | 'admin';
+
 export type ShippingMethod = 'ส่งเอง' | 'ขนส่งเอกชน' | 'ลูกค้ารับเอง';
 
 export interface User {
@@ -7,12 +21,15 @@ export interface User {
   name: string;
   email: string;
   role: Role;
+  isMasterAdmin?: boolean;
+  allowedTabs?: AppTabId[];
   phone?: string;
   department?: string;
   avatarUrl?: string;
   approved: boolean;
   suspended?: boolean;
   createdAt: string;
+  lastLoginAt?: string;
   password?: string;
   loginMethod?: 'email' | 'google';
 }
@@ -27,6 +44,20 @@ export interface Customer {
   phone?: string;
   email?: string;
   address?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface Supplier {
+  id: string;
+  name: string; // ชื่อผู้จัดส่งสินค้า / ฟาร์ม / บริษัทคู่ค้า (Supplier)
+  contactName?: string; // ชื่อผู้ติดต่อ / หัวหน้าฟาร์ม / พนักงานจัดส่ง
+  supplierType?: 'FARM_GAP' | 'ORGANIC_GROUP' | 'LOGISTICS' | 'WHOLESALE';
+  defaultShippingMethod?: ShippingMethod;
+  taxId?: string;
+  phone?: string;
+  email?: string;
+  shippingAddress: string; // ที่อยู่จัดส่ง / สถานที่รับ-ส่งสินค้า
   notes?: string;
   createdAt: string;
 }
@@ -73,11 +104,13 @@ export interface CartItem {
 
 export interface DocumentInfo {
   id: string;
-  documentNo: string; // e.g. INV-202607001, DO-202607001, REC-202607001
-  type: 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT'; // ใบส่งของ, ใบวางบิล, ใบเสร็จรับเงิน
+  documentNo: string; // e.g. INV-202607001, DO-202607001, REC-202607001, PO-202607001
+  type: 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'; // ใบส่งของ, ใบวางบิล, ใบเสร็จรับเงิน, ใบสั่งซื้อ/รับสินค้า (Supplier)
+  partyType?: 'CUSTOMER' | 'SUPPLIER';
   customerId?: string; // รหัสอ้างอิงเชื่อมโยงฐานข้อมูลลูกค้า/ผู้รับสินค้า
+  supplierId?: string; // รหัสอ้างอิงเชื่อมโยงฐานข้อมูลผู้จัดส่งสินค้า (Supplier)
   customerName: string;
-  recipientName?: string; // ผู้รับสินค้า
+  recipientName?: string; // ผู้รับสินค้า / ผู้ติดต่อ Supplier
   customerAddress?: string;
   customerTaxId?: string;
   customerPhone?: string;

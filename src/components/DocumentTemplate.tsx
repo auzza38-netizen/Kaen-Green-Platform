@@ -30,10 +30,14 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
         return 'ใบวางบิล / ใบแจ้งชำระเงิน (BILLING NOTE)';
       case 'RECEIPT':
         return 'ใบเสร็จรับเงิน / ใบกำกับภาษี (RECEIPT)';
+      case 'PURCHASE_ORDER':
+        return 'ใบสั่งซื้อ / ใบรับสินค้าผู้จัดส่ง (PURCHASE ORDER)';
       default:
         return 'เอกสารการค้า';
     }
   };
+
+  const isSupplierDoc = document.partyType === 'SUPPLIER' || Boolean(document.supplierId);
 
   return (
     <div
@@ -114,18 +118,18 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
         </div>
       </div>
 
-      {/* Customer & Recipient Info Box */}
+      {/* Customer / Supplier & Recipient Info Box */}
       <div className="bg-[#FAF8F3] border border-[#E6E2D6] rounded-xl p-4 mb-6 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
         <div>
           <h3 className="font-semibold text-[#263E1A] text-sm mb-1 flex items-center gap-1.5">
             <Building2 className="w-4 h-4 text-[#5A8F3E]" />
-            <span>ลูกค้า / ผู้รับสินค้า</span>
+            <span>{isSupplierDoc ? 'ผู้จัดส่งสินค้า (Supplier) & ที่อยู่จัดส่ง' : 'ลูกค้า / ผู้รับสินค้า'}</span>
           </h3>
           <p className="font-semibold text-[#23311D] text-sm">{document.customerName}</p>
           {document.recipientName && (
             <p className="text-[#6B665B] mt-1 flex items-center gap-1">
               <User className="w-3.5 h-3.5 text-[#5A8F3E]" />
-              <span>ผู้รับมอบสินค้า:</span>
+              <span>{isSupplierDoc ? 'ผู้ติดต่อ / ผู้จัดส่ง:' : 'ผู้รับมอบสินค้า:'}</span>
               <span className="font-semibold text-[#23311D]">{document.recipientName}</span>
             </p>
           )}
@@ -134,7 +138,12 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
               เลขประจำตัวผู้เสียภาษี: {document.customerTaxId}
             </p>
           )}
-          {document.customerAddress && <p className="text-[#6B665B] mt-1">{document.customerAddress}</p>}
+          {document.customerAddress && (
+            <p className="text-[#6B665B] mt-1">
+              <span className="font-medium text-[#23311D]">ที่อยู่จัดส่ง: </span>
+              {document.customerAddress}
+            </p>
+          )}
           {document.customerPhone && (
             <p className="text-[#8B5E34] font-mono tabular-nums mt-0.5 flex items-center gap-1">
               <Phone className="w-3 h-3" />

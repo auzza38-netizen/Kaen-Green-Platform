@@ -1,10 +1,22 @@
 import React, { useState, useEffect } from 'react';
-import { Product, DocumentInfo, StockMovement, User, DeliveryStatus, AppNotification, Customer } from './types';
+import {
+  Product,
+  DocumentInfo,
+  StockMovement,
+  User,
+  DeliveryStatus,
+  AppNotification,
+  Customer,
+  Supplier,
+  AppTabId,
+  MASTER_ADMIN_EMAIL
+} from './types';
 import { Header } from './components/Header';
 import { InventoryView } from './components/InventoryView';
 import { PosView } from './components/PosView';
 import { DocumentManager } from './components/DocumentManager';
 import { CustomerManager } from './components/CustomerManager';
+import { SupplierManager } from './components/SupplierManager';
 import { ReportsView } from './components/ReportsView';
 import { DeliveryTracker } from './components/DeliveryTracker';
 import { AdminBackoffice } from './components/AdminBackoffice';
@@ -12,20 +24,26 @@ import { GoogleDriveSync } from './components/GoogleDriveSync';
 import { GeminiAssistant } from './components/GeminiAssistant';
 import { ScannerModal } from './components/ScannerModal';
 import { LoginModal } from './components/LoginModal';
+import { LoginScreen } from './components/LoginScreen';
 import { KaenGreenLogo } from './components/KaenGreenLogo';
+import { logoutFirebase } from './firebaseAuth';
 import {
   INITIAL_PRODUCTS,
   INITIAL_USERS,
   INITIAL_MOVEMENTS,
   INITIAL_DOCUMENTS,
   INITIAL_CUSTOMERS,
-  INITIAL_NOTIFICATIONS
+  INITIAL_SUPPLIERS,
+  INITIAL_NOTIFICATIONS,
+  ALL_TABS,
+  DEFAULT_MEMBER_TABS
 } from './mockData';
 import {
   Package,
   ShoppingCart,
   FileText,
   Users,
+  Factory,
   Truck,
   BarChart3,
   ShieldAlert,
@@ -41,9 +59,10 @@ import {
 } from 'lucide-react';
 
 export const App: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<
-    'inventory' | 'pos' | 'documents' | 'customers' | 'reports' | 'delivery' | 'admin' | 'workspace' | 'ai'
-  >('inventory');
+  const [activeTab, setActiveTab] = useState<AppTabId>('inventory');
+  const [isFrame16x9, setIsFrame16x9] = useState<boolean>(true);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(null);
 
   // Application State initialized with mockData, synced with backend REST API
   const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
@@ -51,21 +70,22 @@ export const App: React.FC = () => {
   const [movements, setMovements] = useState<StockMovement[]>(INITIAL_MOVEMENTS);
   const [users, setUsers] = useState<User[]>(INITIAL_USERS);
   const [customers, setCustomers] = useState<Customer[]>(INITIAL_CUSTOMERS);
+  const [suppliers, setSuppliers] = useState<Supplier[]>(INITIAL_SUPPLIERS);
   const [loginModalOpen, setLoginModalOpen] = useState<boolean>(false);
   const [brandBoardModalOpen, setBrandBoardModalOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  const [logs] = useState<{ id: string; action: string; user: string; details: string; timestamp: string }[]>([
+  const [logs, setLogs] = useState<{ id: string; action: string; user: string; details: string; timestamp: string }[]>([
     {
       id: 'log-1',
       action: 'SYSTEM_START',
-      user: 'ปณิธาน ศรีบุญเรือง (Admin)',
+      user: 'ปณิธาน ศรีบุญเรือง (Master Admin)',
       details: 'เข้าสู่ระบบ KAEN GREEN POS & Cloud Inventory',
       timestamp: new Date().toISOString()
     }
   ]);
 
-  // Current Logged-In User (Default Admin: ปณิธาน ศรีบุญเรือง)
+  // Current Logged-In User
   const [currentUser, setCurrentUser] = useState<User>(INITIAL_USERS[0]);
 
   // Notifications State
@@ -79,6 +99,24 @@ export const App: React.FC = () => {
     setTimeout(() => setToastMessage(null), 4000);
   };
 
+  // Permission helper: Master Admin (auzza38@gmail.com) always has full access
+  const canAccessTab = (user: User, tabId: AppTabId): boolean => {
+    if (user.isMasterAdmin || user.email.toLowerCase() === MASTER_ADMIN_EMAIL) return true;
+    if (user.allowedTabs && user.allowedTabs.length > 0) {
+      return user.allowedTabs.includes(tabId);
+    }
+    if (tabId === 'admin') return user.role === 'admin';
+    return true;
+  };
+
+  // Keep activeTab valid when currentUser or permissions change
+  useEffect(() => {
+    if (isAuthenticated && !canAccessTab(currentUser, activeTab)) {
+      const firstAllowed = ALL_TABS.find(t => canAccessTab(currentUser, t)) || 'inventory';
+      setActiveTab(firstAllowed);
+    }
+  }, [currentUser, isAuthenticated, activeTab]);
+
   // Fetch initial data from Express backend server
   const fetchServerData = async () => {
     try {
@@ -89,15 +127,69 @@ export const App: React.FC = () => {
         if (Array.isArray(data.documents) && data.documents.length > 0) setDocuments(data.documents);
         if (Array.isArray(data.movements) && data.movements.length > 0) setMovements(data.movements);
         if (Array.isArray(data.users) && data.users.length > 0) setUsers(data.users);
+        if (Array.isArray(data.customers) && data.customers.length > 0) setCustomers(data.customers);
+        if (Array.isArray(data.suppliers) && data.suppliers.length > 0) setSuppliers(data.suppliers);
+        if (Array.isArray(data.logs) && data.logs.length > 0) setLogs(data.logs);
       }
     } catch (e) {
-      // Fallback to local state silently
+      // Fallback silently
     }
   };
 
   useEffect(() => {
     fetchServerData();
   }, []);
+
+  // Register a new Gmail user (Master Admin auzza38@gmail.com auto-approved, others wait for Master Admin approval)
+  const handleRegisterGmailUser = (email: string, name: string, avatarUrl?: string): User => {
+    const normalized = email.trim().toLowerCase();
+    const isMaster = normalized === MASTER_ADMIN_EMAIL;
+    const existing = users.find(u => u.email.toLowerCase() === normalized);
+    if (existing) return existing;
+
+    const newUser: User = {
+      id: `usr-${Date.now()}`,
+      name: name || normalized.split('@')[0],
+      email: normalized,
+      role: isMaster ? 'admin' : 'member',
+      isMasterAdmin: isMaster,
+      allowedTabs: isMaster ? ALL_TABS : DEFAULT_MEMBER_TABS,
+      department: isMaster ? 'Master Admin KAEN GREEN' : 'สมาชิกใหม่ (รออนุมัติ)',
+      avatarUrl:
+        avatarUrl ||
+        'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
+      approved: isMaster,
+      suspended: false,
+      createdAt: new Date().toISOString(),
+      loginMethod: 'google'
+    };
+
+    setUsers(prev => [...prev, newUser]);
+
+    fetch('/api/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user: newUser, operatorName: normalized })
+    }).catch(() => {});
+
+    return newUser;
+  };
+
+  const handleAuthenticated = (user: User, token: string | null = null) => {
+    setCurrentUser(user);
+    if (token !== undefined) setGoogleAccessToken(token);
+    setIsAuthenticated(true);
+    const firstAllowed = ALL_TABS.find(t => canAccessTab(user, t)) || 'inventory';
+    setActiveTab(firstAllowed);
+    showToast(`เข้าสู่ระบบสำเร็จ: ${user.name} (${user.email})`);
+  };
+
+  const handleSignOut = async () => {
+    await logoutFirebase();
+    setGoogleAccessToken(null);
+    setIsAuthenticated(false);
+    showToast('ออกจากระบบเรียบร้อยแล้ว');
+  };
 
   // Handlers for Products
   const handleSaveProduct = async (productData: Partial<Product>, customMovement?: Partial<StockMovement>) => {
@@ -121,7 +213,9 @@ export const App: React.FC = () => {
         quantity: productData.quantity ?? 0,
         minQuantity: productData.minQuantity ?? 10,
         location: productData.location || 'ห้องเย็น Cold-A01',
-        imageUrl: productData.imageUrl || 'https://images.unsplash.com/photo-1622206151226-18ca2c9ab4a1?w=400&auto=format&fit=crop&q=80',
+        imageUrl:
+          productData.imageUrl ||
+          'https://images.unsplash.com/photo-1622206151226-18ca2c9ab4a1?w=400&auto=format&fit=crop&q=80',
         description: productData.description || '',
         updatedAt: customMovement?.createdAt || new Date().toISOString()
       };
@@ -130,7 +224,6 @@ export const App: React.FC = () => {
 
     setProducts(updatedProducts);
 
-    // Record Stock Movement
     const movement: StockMovement = {
       id: `mov-${Date.now()}`,
       productId: savedProd.id,
@@ -173,33 +266,38 @@ export const App: React.FC = () => {
     const nextDocs = [fullDoc, ...documents];
     setDocuments(nextDocs);
 
-    let nextProds = [...products];
-    (fullDoc.items || []).forEach(item => {
-      nextProds = nextProds.map(p => {
-        if (p.code === item.productCode) {
-          const newQty = Math.max(0, p.quantity - item.quantity);
+    const shouldDeductStock =
+      (fullDoc.type === 'DELIVERY_NOTE' || fullDoc.type === 'RECEIPT') &&
+      fullDoc.partyType !== 'SUPPLIER';
 
-          const m: StockMovement = {
-            id: `mov-${Date.now()}-${Math.random()}`,
-            productId: p.id,
-            productCode: p.code,
-            productName: p.name,
-            type: 'SALE',
-            quantity: item.quantity,
-            balanceAfter: newQty,
-            refDocumentNo: fullDoc.documentNo,
-            createdBy: currentUser.name,
-            createdAt: new Date().toISOString()
-          };
-          setMovements(prev => [m, ...prev]);
+    if (shouldDeductStock) {
+      let nextProds = [...products];
+      (fullDoc.items || []).forEach(item => {
+        nextProds = nextProds.map(p => {
+          if (p.code === item.productCode) {
+            const newQty = Math.max(0, p.quantity - item.quantity);
 
-          return { ...p, quantity: newQty };
-        }
-        return p;
+            const m: StockMovement = {
+              id: `mov-${Date.now()}-${Math.random()}`,
+              productId: p.id,
+              productCode: p.code,
+              productName: p.name,
+              type: fullDoc.type === 'RECEIPT' ? 'SALE' : 'OUT',
+              quantity: item.quantity,
+              balanceAfter: newQty,
+              refDocumentNo: fullDoc.documentNo,
+              createdBy: currentUser.name,
+              createdAt: new Date().toISOString()
+            };
+            setMovements(prev => [m, ...prev]);
+
+            return { ...p, quantity: newQty };
+          }
+          return p;
+        });
       });
-    });
-
-    setProducts(nextProds);
+      setProducts(nextProds);
+    }
 
     try {
       await fetch('/api/documents', {
@@ -214,9 +312,15 @@ export const App: React.FC = () => {
 
   const handleCreateDocument = (docData: Partial<DocumentInfo>) => {
     handleCompleteSale(docData);
+    showToast(`ออกเอกสาร ${docData.documentNo || ''} เรียบร้อย`);
   };
 
-  const handleUpdateDeliveryStatus = (docId: string, status: DeliveryStatus, trackingNo?: string, company?: string) => {
+  const handleUpdateDeliveryStatus = async (
+    docId: string,
+    status: DeliveryStatus,
+    trackingNo?: string,
+    company?: string
+  ) => {
     const next = documents.map(d => {
       if (d.id === docId) {
         return {
@@ -229,38 +333,106 @@ export const App: React.FC = () => {
       return d;
     });
     setDocuments(next);
+    try {
+      await fetch('/api/documents/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          documentId: docId,
+          status,
+          trackingNo,
+          deliveryCompany: company,
+          operatorName: currentUser.name
+        })
+      });
+    } catch (e) {
+      // ignore
+    }
   };
 
-  // Admin User Handlers
+  // Master Admin User & Permission Handlers
   const handleApproveUser = (userId: string, approved: boolean, role?: 'admin' | 'member') => {
     setUsers(prev =>
-      prev.map(u => (u.id === userId ? { ...u, approved, role: role || u.role } : u))
+      prev.map(u => {
+        if (u.id !== userId || u.email.toLowerCase() === MASTER_ADMIN_EMAIL) return u;
+        const nextRole = role || u.role;
+        const nextTabs = role === 'admin' ? ALL_TABS : u.allowedTabs || DEFAULT_MEMBER_TABS;
+        return { ...u, approved, role: nextRole, allowedTabs: nextTabs };
+      })
     );
+    fetch('/api/users/approve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, approved, role, operatorName: currentUser.email })
+    }).catch(() => {});
+  };
+
+  const handleUpdateUserPermissions = (userId: string, allowedTabs: AppTabId[]) => {
+    setUsers(prev =>
+      prev.map(u => {
+        if (u.id !== userId || u.email.toLowerCase() === MASTER_ADMIN_EMAIL) return u;
+        return { ...u, allowedTabs };
+      })
+    );
+    if (currentUser.id === userId) {
+      setCurrentUser(prev => ({ ...prev, allowedTabs }));
+    }
+    fetch('/api/users/approve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, allowedTabs, operatorName: currentUser.email })
+    }).catch(() => {});
+    showToast('บันทึกสิทธิ์การใช้งานเมนูเรียบร้อย');
   };
 
   const handleAddUser = (userData: Omit<User, 'id' | 'createdAt'>) => {
     const newUser: User = {
       ...userData,
+      email: userData.email.trim().toLowerCase(),
       id: `user-${Date.now()}`,
       createdAt: new Date().toISOString()
     };
     setUsers(prev => [...prev, newUser]);
+    fetch('/api/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user: newUser, operatorName: currentUser.email })
+    }).catch(() => {});
+    showToast(`เพิ่มบัญชี Gmail "${newUser.email}" เข้าระบบเรียบร้อย`);
   };
 
   const handleToggleSuspendUser = (userId: string, suspended: boolean) => {
-    setUsers(prev => prev.map(u => (u.id === userId ? { ...u, suspended } : u)));
+    setUsers(prev =>
+      prev.map(u =>
+        u.id === userId && u.email.toLowerCase() !== MASTER_ADMIN_EMAIL ? { ...u, suspended } : u
+      )
+    );
+    fetch('/api/users/approve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, suspended, operatorName: currentUser.email })
+    }).catch(() => {});
   };
 
   const handleDeleteUser = (userId: string) => {
+    const target = users.find(u => u.id === userId);
+    if (target && target.email.toLowerCase() === MASTER_ADMIN_EMAIL) return;
     setUsers(prev => prev.filter(u => u.id !== userId));
+    fetch(`/api/users/${userId}`, { method: 'DELETE' }).catch(() => {});
   };
 
-  // State for cross-linking CustomerManager -> DocumentManager
+  // Cross-linking state CustomerManager / SupplierManager -> DocumentManager
   const [initialCustomerForDoc, setInitialCustomerForDoc] = useState<{
     customer: Customer;
     docType: 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT';
   } | null>(null);
   const [initialFilterCustomerId, setInitialFilterCustomerId] = useState<string | null>(null);
+
+  const [initialSupplierForDoc, setInitialSupplierForDoc] = useState<{
+    supplier: Supplier;
+    docType: 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER';
+  } | null>(null);
+  const [initialFilterSupplierId, setInitialFilterSupplierId] = useState<string | null>(null);
 
   // Customer Management Handlers
   const handleAddCustomer = (custData: Omit<Customer, 'id' | 'createdAt'>): Customer => {
@@ -270,24 +442,78 @@ export const App: React.FC = () => {
       createdAt: new Date().toISOString()
     };
     setCustomers(prev => [newCust, ...prev]);
+    fetch('/api/customers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customer: newCust, operatorName: currentUser.name })
+    }).catch(() => {});
     showToast(`บันทึกข้อมูลลูกค้า/ผู้รับสินค้า "${newCust.name}" เรียบร้อย`);
     return newCust;
   };
 
   const handleUpdateCustomer = (id: string, custData: Partial<Customer>) => {
     setCustomers(prev => prev.map(c => (c.id === id ? ({ ...c, ...custData } as Customer) : c)));
+    const existing = customers.find(c => c.id === id);
+    if (existing) {
+      fetch('/api/customers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ customer: { ...existing, ...custData }, operatorName: currentUser.name })
+      }).catch(() => {});
+    }
     showToast('อัปเดตข้อมูลลูกค้า/ผู้รับสินค้าเรียบร้อย');
   };
 
   const handleDeleteCustomer = (id: string) => {
     setCustomers(prev => prev.filter(c => c.id !== id));
+    fetch(`/api/customers/${id}`, { method: 'DELETE' }).catch(() => {});
     showToast('ลบข้อมูลลูกค้าเรียบร้อย');
+  };
+
+  // Supplier Management Handlers
+  const handleAddSupplier = (supData: Omit<Supplier, 'id' | 'createdAt'>): Supplier => {
+    const newSup: Supplier = {
+      ...supData,
+      id: `sup-${Date.now()}`,
+      createdAt: new Date().toISOString()
+    };
+    setSuppliers(prev => [newSup, ...prev]);
+    fetch('/api/suppliers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ supplier: newSup, operatorName: currentUser.name })
+    }).catch(() => {});
+    showToast(`บันทึกข้อมูลผู้จัดส่งสินค้า "${newSup.name}" เรียบร้อย`);
+    return newSup;
+  };
+
+  const handleUpdateSupplier = (id: string, supData: Partial<Supplier>) => {
+    setSuppliers(prev => prev.map(s => (s.id === id ? ({ ...s, ...supData } as Supplier) : s)));
+    const existing = suppliers.find(s => s.id === id);
+    if (existing) {
+      fetch('/api/suppliers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ supplier: { ...existing, ...supData }, operatorName: currentUser.name })
+      }).catch(() => {});
+    }
+    showToast('อัปเดตข้อมูลผู้จัดส่งสินค้า (Supplier) เรียบร้อย');
+  };
+
+  const handleDeleteSupplier = (id: string) => {
+    setSuppliers(prev => prev.filter(s => s.id !== id));
+    fetch(`/api/suppliers/${id}`, { method: 'DELETE' }).catch(() => {});
+    showToast('ลบข้อมูลผู้จัดส่งสินค้าเรียบร้อย');
   };
 
   // Backup Handlers
   const handleTriggerBackup = async () => {
     try {
-      const res = await fetch('/api/backups', { method: 'POST' });
+      const res = await fetch('/api/backups/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operatorName: currentUser.name })
+      });
       const data = await res.json();
       showToast(`สำรองข้อมูลสำเร็จ: ${data.filename || 'backup.json'}`);
     } catch (e) {
@@ -318,34 +544,36 @@ export const App: React.FC = () => {
 
   const lowStockCount = (products || []).filter(p => p.quantity <= p.minQuantity).length;
 
-  const sidebarGroups = [
+  const sidebarGroups: {
+    groupLabel: string;
+    items: { id: AppTabId; label: string; icon: any; count?: number }[];
+  }[] = [
     {
       groupLabel: 'คลังสินค้าและงานขาย',
       items: [
-        { id: 'inventory', label: 'เช็คสต็อคสินค้า', icon: Package, count: products.length },
-        { id: 'pos', label: 'ระบบขายหน้าร้าน POS', icon: ShoppingCart }
-      ]
+        { id: 'inventory' as AppTabId, label: 'เช็คสต็อคสินค้า', icon: Package, count: products.length },
+        { id: 'pos' as AppTabId, label: 'ระบบขายหน้าร้าน POS', icon: ShoppingCart }
+      ].filter(item => canAccessTab(currentUser, item.id))
     },
     {
       groupLabel: 'ลูกค้าและเอกสารการค้า',
       items: [
-        { id: 'customers', label: 'ลูกค้า / ผู้รับสินค้า', icon: Users, count: customers.length },
-        { id: 'documents', label: 'เอกสารการค้า (ใบส่งของ/ใบเสร็จ)', icon: FileText, count: documents.length },
-        { id: 'delivery', label: 'ติดตามการจัดส่ง Cold Chain', icon: Truck }
-      ]
+        { id: 'customers' as AppTabId, label: 'ลูกค้า / ผู้รับสินค้า', icon: Users, count: customers.length },
+        { id: 'suppliers' as AppTabId, label: 'ผู้จัดส่งสินค้า (Supplier)', icon: Factory, count: suppliers.length },
+        { id: 'documents' as AppTabId, label: 'เอกสารการค้า (DO/INV/PO)', icon: FileText, count: documents.length },
+        { id: 'delivery' as AppTabId, label: 'ติดตามการจัดส่ง Cold Chain', icon: Truck }
+      ].filter(item => canAccessTab(currentUser, item.id))
     },
     {
       groupLabel: 'วิเคราะห์และระบบคลาวด์',
       items: [
-        { id: 'reports', label: 'รายงานเคลื่อนไหวและยอดขาย', icon: BarChart3 },
-        { id: 'workspace', label: 'Google Sheets (auzza38)', icon: Sparkles },
-        { id: 'ai', label: 'AI ช่วยวิเคราะห์สต็อค', icon: Bot },
-        ...(currentUser.role === 'admin'
-          ? [{ id: 'admin', label: 'จัดการระบบหลังบ้าน', icon: ShieldAlert }]
-          : [])
-      ]
+        { id: 'reports' as AppTabId, label: 'รายงานเคลื่อนไหวและยอดขาย', icon: BarChart3 },
+        { id: 'workspace' as AppTabId, label: 'Google Sheets (auzza38)', icon: Sparkles },
+        { id: 'ai' as AppTabId, label: 'AI ช่วยวิเคราะห์สต็อค', icon: Bot },
+        { id: 'admin' as AppTabId, label: 'จัดการระบบและสิทธิ์ Gmail', icon: ShieldAlert }
+      ].filter(item => canAccessTab(currentUser, item.id))
     }
-  ];
+  ].filter(group => group.items.length > 0);
 
   const getActiveTabTitle = () => {
     switch (activeTab) {
@@ -354,9 +582,11 @@ export const App: React.FC = () => {
       case 'pos':
         return { title: 'ระบบขายหน้าร้าน (Point of Sale)', subtitle: 'คิดเงินรวดเร็ว สแกนบาร์โค้ด เชื่อมโยงข้อมูลลูกค้า และพิมพ์ใบเสร็จทันที' };
       case 'documents':
-        return { title: 'เอกสารการค้า (ใบส่งของ · ใบวางบิล · ใบเสร็จรับเงิน)', subtitle: 'ออกเอกสารการค้าโดยดึงข้อมูลจากฐานข้อมูลลูกค้าและผู้รับสินค้าอัตโนมัติ' };
+        return { title: 'เอกสารการค้า (ใบส่งของ · ใบวางบิล · ใบเสร็จ · PO)', subtitle: 'ออกเอกสารการค้าโดยดึงข้อมูลลูกค้า/ผู้รับสินค้า และผู้จัดส่งสินค้า (Supplier) อัตโนมัติ' };
       case 'customers':
         return { title: 'ลูกค้า / ผู้รับสินค้า (เชื่อมโยงเอกสารการค้า)', subtitle: 'จัดการข้อมูลลูกค้า ผู้รับมอบสินค้า ที่อยู่จัดส่ง และออกเอกสารการค้าได้ทันที' };
+      case 'suppliers':
+        return { title: 'ผู้จัดส่งสินค้า (Supplier) & เอกสารคู่ค้า', subtitle: 'จัดการข้อมูลผู้จัดส่งสินค้า ที่อยู่จัดส่ง และออกเอกสารการค้าได้ทันที' };
       case 'delivery':
         return { title: 'ติดตามสถานะการจัดส่ง (Cold Chain Logistics)', subtitle: 'ตรวจสอบสถานะการเตรียมผักสดและการขนส่งควบคุมอุณหภูมิถึงมือลูกค้า' };
       case 'reports':
@@ -366,14 +596,23 @@ export const App: React.FC = () => {
       case 'ai':
         return { title: 'ผู้ช่วย AI วิเคราะห์สต็อคและแผนการสั่งซื้อ', subtitle: 'ถาม-ตอบและวิเคราะห์ข้อมูลคลังสินค้าอัจฉริยะด้วย Gemini' };
       case 'admin':
-        return { title: 'ตั้งค่าระบบและจัดการสิทธิ์ผู้ใช้งาน (Admin)', subtitle: 'อนุมัติสมาชิก สำรองข้อมูลคลาวด์ และตรวจสอบประวัติการใช้งาน' };
+        return { title: 'ตั้งค่าระบบและจัดการสิทธิ์ Gmail (Master Admin)', subtitle: `จัดการสิทธิ์เข้าใช้งานเมนู อนุมัติ ระงับ และสำรองข้อมูลโดย ${MASTER_ADMIN_EMAIL}` };
     }
   };
 
   const activeHeaderInfo = getActiveTabTitle();
 
+  // Outer 16:9 Stage Wrapper
+  const outerShellClass = isFrame16x9
+    ? 'min-h-screen bg-[#E9E4D6] lg:h-screen lg:overflow-hidden lg:flex lg:items-center lg:justify-center lg:p-3 text-[#23311D]'
+    : 'min-h-screen bg-[#F7F5EF] text-[#23311D] flex flex-col justify-between';
+
+  const frameClass = isFrame16x9
+    ? 'w-full max-w-[1440px] min-h-screen lg:min-h-0 lg:aspect-video lg:max-h-[calc(100vh-24px)] lg:max-w-[calc((100vh-24px)*16/9)] flex flex-col bg-[#F7F5EF] lg:rounded-2xl lg:border lg:border-[#D9D3C2] lg:shadow-xl overflow-hidden'
+    : 'flex-1 flex flex-col';
+
   return (
-    <div className="min-h-screen bg-[#F7F5EF] text-[#23311D] flex flex-col justify-between">
+    <div className={outerShellClass}>
       {/* Toast Notification Banner */}
       {toastMessage && (
         <div className="fixed bottom-5 right-5 z-50 bg-[#263E1A] text-white px-4 py-3 rounded-xl shadow-lg border border-[#5A8F3E] text-xs font-medium flex items-center gap-2.5 animate-in fade-in duration-150">
@@ -385,231 +624,313 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <div className="flex-1 flex flex-col">
-        {/* Top Minimal Navigation Bar */}
-        <Header
-          activeTab={activeTab}
-          setActiveTab={setActiveTab}
-          currentUser={currentUser}
-          users={users}
-          onSwitchUser={setCurrentUser}
-          onOpenLoginModal={() => setLoginModalOpen(true)}
-          notifications={notifications}
-          onOpenScanner={() => setScannerOpen(true)}
-          lowStockCount={lowStockCount}
-          onOpenBrandBoard={() => setBrandBoardModalOpen(true)}
-        />
+      <div className={frameClass}>
+        {!isAuthenticated ? (
+          <LoginScreen
+            users={users}
+            onAuthenticated={handleAuthenticated}
+            onRegisterGmailUser={handleRegisterGmailUser}
+          />
+        ) : (
+          <>
+            {/* Top Minimal Navigation Bar */}
+            <Header
+              activeTab={activeTab}
+              setActiveTab={setActiveTab}
+              currentUser={currentUser}
+              users={users}
+              onSwitchUser={user => {
+                setCurrentUser(user);
+                showToast(`สลับผู้ใช้งานเป็น ${user.name} (${user.email})`);
+              }}
+              onOpenLoginModal={() => setLoginModalOpen(true)}
+              onSignOut={handleSignOut}
+              notifications={notifications}
+              onOpenScanner={() => setScannerOpen(true)}
+              lowStockCount={lowStockCount}
+              onOpenBrandBoard={() => setBrandBoardModalOpen(true)}
+              isFrame16x9={isFrame16x9}
+              onToggleFrame16x9={() => setIsFrame16x9(prev => !prev)}
+            />
 
-        {/* Workspace Container: Left Sidebar + Main Content Viewport */}
-        <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 flex-1 flex gap-6 items-start">
-          {/* Left Categorized Sidebar Navigation (Desktop) */}
-          <aside className="hidden lg:flex flex-col w-64 shrink-0 bg-white rounded-2xl border border-[#E6E2D6] p-4 space-y-5 sticky top-22">
-            {/* Brand Identity Summary Header */}
-            <div className="pb-4 border-b border-[#E6E2D6]">
-              <KaenGreenLogo size="md" showSubtitle={true} />
-              <p className="text-[11px] text-[#6B665B] mt-2 leading-relaxed">
-                ผักสด ปลอดภัย ใส่ใจทุกครอบครัว ส่งตรงจากเกษตรกรชาวขอนแก่น
-              </p>
-            </div>
-
-            {/* Menu Groups */}
-            <div className="space-y-5">
-              {sidebarGroups.map((group, gIdx) => (
-                <div key={gIdx} className="space-y-1">
-                  <p className="px-2.5 text-[11px] font-semibold text-[#8B5E34] tracking-wide mb-1.5">
-                    {group.groupLabel}
+            {/* Workspace Container inside 16:9 Frame: Left Scrollable Sidebar + Right Scrollable Content */}
+            <div
+              className={`flex-1 flex gap-4 p-3 sm:p-4 ${
+                isFrame16x9 ? 'min-h-0 overflow-hidden' : 'max-w-[1440px] w-full mx-auto items-start'
+              }`}
+            >
+              {/* Left Categorized Sidebar Navigation (Desktop) */}
+              <aside
+                className={`hidden lg:flex flex-col w-60 shrink-0 bg-white rounded-2xl border border-[#E6E2D6] p-3.5 space-y-4 ${
+                  isFrame16x9 ? 'h-full overflow-y-auto' : 'sticky top-20'
+                }`}
+              >
+                {/* Brand Identity Summary Header */}
+                <div className="pb-3 border-b border-[#E6E2D6]">
+                  <KaenGreenLogo size="sm" showSubtitle={true} />
+                  <p className="text-[11px] text-[#6B665B] mt-1.5 leading-snug">
+                    ผักสด ปลอดภัย ใส่ใจทุกครอบครัว ส่งตรงจากเกษตรกรชาวขอนแก่น
                   </p>
-                  {group.items.map(item => {
-                    const Icon = item.icon;
-                    const isActive = activeTab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        onClick={() => setActiveTab(item.id as any)}
-                        className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition-colors text-left ${
-                          isActive
-                            ? 'bg-[#5A8F3E] text-white font-semibold'
-                            : 'text-[#23311D] hover:bg-[#F7F5EF]'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 truncate">
-                          <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-[#5A8F3E]'}`} />
-                          <span className="truncate">{item.label}</span>
-                        </div>
-                        {'count' in item && item.count !== undefined && (
-                          <span
-                            className={`text-[11px] font-mono tabular-nums ${
-                              isActive ? 'text-white/90' : 'text-[#8B5E34]'
+                </div>
+
+                {/* Menu Groups */}
+                <div className="space-y-4">
+                  {sidebarGroups.map((group, gIdx) => (
+                    <div key={gIdx} className="space-y-1">
+                      <p className="px-2 text-[10px] font-semibold text-[#8B5E34] tracking-wide mb-1">
+                        {group.groupLabel}
+                      </p>
+                      {group.items.map(item => {
+                        const Icon = item.icon;
+                        const isActive = activeTab === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            onClick={() => setActiveTab(item.id)}
+                            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-medium transition-colors text-left ${
+                              isActive
+                                ? 'bg-[#5A8F3E] text-white font-semibold'
+                                : 'text-[#23311D] hover:bg-[#F7F5EF]'
                             }`}
                           >
-                            {item.count}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
+                            <div className="flex items-center gap-2 truncate">
+                              <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-white' : 'text-[#5A8F3E]'}`} />
+                              <span className="truncate">{item.label}</span>
+                            </div>
+                            {item.count !== undefined && (
+                              <span
+                                className={`text-[10px] font-mono tabular-nums ${
+                                  isActive ? 'text-white/90' : 'text-[#8B5E34]'
+                                }`}
+                              >
+                                {item.count}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
 
-            {/* KAEN GREEN Brand Concept & Packaging Preview Card */}
-            <div className="pt-4 border-t border-[#E6E2D6]">
-              <div
-                onClick={() => setBrandBoardModalOpen(true)}
-                className="group cursor-pointer rounded-xl bg-[#F7F5EF] border border-[#E6E2D6] p-2.5 space-y-2 hover:border-[#5A8F3E] transition-colors"
-              >
-                <div className="aspect-video rounded-lg overflow-hidden bg-white border border-[#E6E2D6] relative">
-                  <img
-                    src="/assets/aistudio/ChatGPT_Image_25__._._2569_17_08_27_d8eb9991.png"
-                    alt="KAEN GREEN Brand Concept & Packaging"
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
-                </div>
-                <div className="flex items-center justify-between px-0.5">
-                  <div>
-                    <p className="text-xs font-semibold text-[#263E1A]">Brand Identity & Pack</p>
-                    <p className="text-[10px] text-[#8B5E34]">ดูบอร์ดแบรนด์และขนาดบรรจุภัณฑ์</p>
+                {/* KAEN GREEN Brand Concept & Packaging Preview Card */}
+                <div className="pt-3 border-t border-[#E6E2D6] mt-auto">
+                  <div
+                    onClick={() => setBrandBoardModalOpen(true)}
+                    className="group cursor-pointer rounded-xl bg-[#F7F5EF] border border-[#E6E2D6] p-2 space-y-1.5 hover:border-[#5A8F3E] transition-colors"
+                  >
+                    <div className="aspect-video rounded-lg overflow-hidden bg-white border border-[#E6E2D6] relative">
+                      <img
+                        src="/assets/aistudio/ChatGPT_Image_25__._._2569_17_08_27_d8eb9991.png"
+                        alt="KAEN GREEN Brand Concept & Packaging"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between px-0.5">
+                      <div>
+                        <p className="text-[11px] font-semibold text-[#263E1A]">Brand Identity & Pack</p>
+                        <p className="text-[10px] text-[#8B5E34]">ดูบอร์ดแบรนด์และบรรจุภัณฑ์</p>
+                      </div>
+                      <Eye className="w-3.5 h-3.5 text-[#5A8F3E]" />
+                    </div>
                   </div>
-                  <Eye className="w-4 h-4 text-[#5A8F3E]" />
+                </div>
+              </aside>
+
+              {/* Main Content Viewport */}
+              <main
+                className={`flex-1 min-w-0 space-y-4 ${
+                  isFrame16x9 ? 'h-full overflow-y-auto pr-1' : ''
+                }`}
+              >
+                {/* Contextual Page Header Banner */}
+                <div className="bg-white rounded-2xl border border-[#E6E2D6] px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2 text-[11px] text-[#8B5E34] font-medium mb-0.5">
+                      <span>KAEN GREEN</span>
+                      <span aria-hidden="true">·</span>
+                      <span>มาตรฐาน GAP / Q / Organic Thailand</span>
+                      <span aria-hidden="true">·</span>
+                      <span>ขอนแก่น</span>
+                    </div>
+                    <h1 className="text-base sm:text-lg font-bold text-[#263E1A] tracking-tight">
+                      {activeHeaderInfo.title}
+                    </h1>
+                    <p className="text-xs text-[#6B665B]">
+                      {activeHeaderInfo.subtitle}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => setBrandBoardModalOpen(true)}
+                      className="px-3 py-1.5 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#263E1A] border border-[#E6E2D6] rounded-xl text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      <Leaf className="w-3.5 h-3.5 text-[#5A8F3E]" />
+                      <span>ข้อมูลแบรนด์ & แพ็กเกจจิ้ง</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Active View Module */}
+                {activeTab === 'inventory' && (
+                  <InventoryView
+                    products={products}
+                    movements={movements}
+                    onSaveProduct={handleSaveProduct}
+                    onDeleteProduct={handleDeleteProduct}
+                    onOpenScanner={() => setScannerOpen(true)}
+                    currentUser={currentUser}
+                  />
+                )}
+
+                {activeTab === 'pos' && (
+                  <PosView
+                    products={products}
+                    customers={customers}
+                    onCompleteSale={handleCompleteSale}
+                    onOpenScanner={() => setScannerOpen(true)}
+                    currentUser={currentUser}
+                    onGoToHome={() => setActiveTab('inventory')}
+                  />
+                )}
+
+                {activeTab === 'documents' && (
+                  <DocumentManager
+                    documents={documents}
+                    products={products}
+                    customers={customers}
+                    suppliers={suppliers}
+                    onCreateDocument={handleCreateDocument}
+                    onAddCustomer={handleAddCustomer}
+                    onAddSupplier={handleAddSupplier}
+                    onUpdateDeliveryStatus={handleUpdateDeliveryStatus}
+                    currentUser={currentUser}
+                    initialCustomerForDoc={initialCustomerForDoc}
+                    onClearInitialCustomerForDoc={() => setInitialCustomerForDoc(null)}
+                    initialFilterCustomerId={initialFilterCustomerId}
+                    onClearFilterCustomerId={() => setInitialFilterCustomerId(null)}
+                    initialSupplierForDoc={initialSupplierForDoc}
+                    onClearInitialSupplierForDoc={() => setInitialSupplierForDoc(null)}
+                    initialFilterSupplierId={initialFilterSupplierId}
+                    onClearFilterSupplierId={() => setInitialFilterSupplierId(null)}
+                    onNavigateToCustomers={() => setActiveTab('customers')}
+                    onNavigateToSuppliers={() => setActiveTab('suppliers')}
+                  />
+                )}
+
+                {activeTab === 'customers' && (
+                  <CustomerManager
+                    customers={customers}
+                    documents={documents}
+                    onAddCustomer={handleAddCustomer}
+                    onUpdateCustomer={handleUpdateCustomer}
+                    onDeleteCustomer={handleDeleteCustomer}
+                    onIssueDocumentForCustomer={(customer, docType) => {
+                      setInitialCustomerForDoc({ customer, docType });
+                      setActiveTab('documents');
+                    }}
+                    onOpenDocumentsTabForCustomer={customer => {
+                      setInitialFilterCustomerId(customer.id);
+                      setActiveTab('documents');
+                    }}
+                  />
+                )}
+
+                {activeTab === 'suppliers' && (
+                  <SupplierManager
+                    suppliers={suppliers}
+                    documents={documents}
+                    onAddSupplier={handleAddSupplier}
+                    onUpdateSupplier={handleUpdateSupplier}
+                    onDeleteSupplier={handleDeleteSupplier}
+                    onIssueDocumentForSupplier={(supplier, docType) => {
+                      setInitialSupplierForDoc({ supplier, docType });
+                      setActiveTab('documents');
+                    }}
+                    onOpenDocumentsTabForSupplier={supplier => {
+                      setInitialFilterSupplierId(supplier.id);
+                      setActiveTab('documents');
+                    }}
+                  />
+                )}
+
+                {activeTab === 'reports' && (
+                  <ReportsView
+                    movements={movements}
+                    products={products}
+                    documents={documents}
+                  />
+                )}
+
+                {activeTab === 'delivery' && (
+                  <DeliveryTracker
+                    documents={documents}
+                    onUpdateDeliveryStatus={handleUpdateDeliveryStatus}
+                  />
+                )}
+
+                {activeTab === 'admin' && (
+                  <AdminBackoffice
+                    users={users}
+                    onApproveUser={handleApproveUser}
+                    onToggleSuspendUser={handleToggleSuspendUser}
+                    onAddUser={handleAddUser}
+                    onDeleteUser={handleDeleteUser}
+                    onUpdateUserPermissions={handleUpdateUserPermissions}
+                    currentUser={currentUser}
+                    logs={logs}
+                    onTriggerBackup={handleTriggerBackup}
+                    onRestoreBackup={handleRestoreBackup}
+                  />
+                )}
+
+                {activeTab === 'workspace' && (
+                  <GoogleDriveSync
+                    products={products}
+                    documents={documents}
+                    googleAccessToken={googleAccessToken}
+                    currentUserEmail={currentUser.email}
+                  />
+                )}
+
+                {activeTab === 'ai' && <GeminiAssistant />}
+              </main>
+            </div>
+
+            {/* Compact Footer matching KAEN GREEN aesthetic */}
+            <footer className="shrink-0 bg-[#5A8F3E] text-white py-2.5 px-4 sm:px-6 border-t border-[#436E2C]">
+              <div className="flex flex-col md:flex-row items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-2.5">
+                  <span className="font-display font-bold text-xs tracking-wide">KAEN GREEN</span>
+                  <span aria-hidden="true" className="text-white/60">·</span>
+                  <span className="text-white/90">ผักปลอดภัยจากไทขอนแก่น</span>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-1 text-white/95">
+                  <span className="flex items-center gap-1">
+                    <Clock className="w-3 h-3 text-[#F2C94C]" />
+                    <span>ส่งได้ทุกวัน 07:00 - 18:00 น.</span>
+                  </span>
+                  <span>LINE: @kaengreen</span>
+                  <span className="flex items-center gap-1">
+                    <Phone className="w-3 h-3 text-[#F2C94C]" />
+                    <span className="tabular-nums">082-369-2868</span>
+                  </span>
+                  <span>FB: Kaen Green</span>
+                  <span className="flex items-center gap-1">
+                    <MapPin className="w-3 h-3 text-[#F2C94C]" />
+                    <span>ปลูกที่ขอนแก่น ส่งความสดถึงคุณ</span>
+                  </span>
                 </div>
               </div>
-            </div>
-          </aside>
-
-          {/* Main Content Viewport */}
-          <main className="flex-1 min-w-0 space-y-6">
-            {/* Contextual Page Header Banner */}
-            <div className="bg-white rounded-2xl border border-[#E6E2D6] px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-2 text-xs text-[#8B5E34] font-medium mb-1">
-                  <span>KAEN GREEN</span>
-                  <span aria-hidden="true">·</span>
-                  <span>มาตรฐาน GAP / Q / Organic Thailand</span>
-                  <span aria-hidden="true">·</span>
-                  <span>ขอนแก่น</span>
-                </div>
-                <h1 className="text-lg sm:text-xl font-bold text-[#263E1A] tracking-tight">
-                  {activeHeaderInfo.title}
-                </h1>
-                <p className="text-xs text-[#6B665B] mt-0.5">
-                  {activeHeaderInfo.subtitle}
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  onClick={() => setBrandBoardModalOpen(true)}
-                  className="px-3.5 py-2 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#263E1A] border border-[#E6E2D6] rounded-xl text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                >
-                  <Leaf className="w-3.5 h-3.5 text-[#5A8F3E]" />
-                  <span>ข้อมูลแบรนด์ & แพ็กเกจจิ้ง</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Active View Module */}
-            {activeTab === 'inventory' && (
-              <InventoryView
-                products={products}
-                movements={movements}
-                onSaveProduct={handleSaveProduct}
-                onDeleteProduct={handleDeleteProduct}
-                onOpenScanner={() => setScannerOpen(true)}
-                currentUser={currentUser}
-              />
-            )}
-
-            {activeTab === 'pos' && (
-              <PosView
-                products={products}
-                customers={customers}
-                onCompleteSale={handleCompleteSale}
-                onOpenScanner={() => setScannerOpen(true)}
-                currentUser={currentUser}
-                onGoToHome={() => setActiveTab('inventory')}
-              />
-            )}
-
-            {activeTab === 'documents' && (
-              <DocumentManager
-                documents={documents}
-                products={products}
-                customers={customers}
-                onCreateDocument={handleCreateDocument}
-                onAddCustomer={handleAddCustomer}
-                onUpdateDeliveryStatus={handleUpdateDeliveryStatus}
-                currentUser={currentUser}
-                initialCustomerForDoc={initialCustomerForDoc}
-                onClearInitialCustomerForDoc={() => setInitialCustomerForDoc(null)}
-                initialFilterCustomerId={initialFilterCustomerId}
-                onClearFilterCustomerId={() => setInitialFilterCustomerId(null)}
-                onNavigateToCustomers={() => setActiveTab('customers')}
-              />
-            )}
-
-            {activeTab === 'customers' && (
-              <CustomerManager
-                customers={customers}
-                documents={documents}
-                onAddCustomer={handleAddCustomer}
-                onUpdateCustomer={handleUpdateCustomer}
-                onDeleteCustomer={handleDeleteCustomer}
-                onIssueDocumentForCustomer={(customer, docType) => {
-                  setInitialCustomerForDoc({ customer, docType });
-                  setActiveTab('documents');
-                }}
-                onOpenDocumentsTabForCustomer={customer => {
-                  setInitialFilterCustomerId(customer.id);
-                  setActiveTab('documents');
-                }}
-              />
-            )}
-
-            {activeTab === 'reports' && (
-              <ReportsView
-                movements={movements}
-                products={products}
-                documents={documents}
-              />
-            )}
-
-            {activeTab === 'delivery' && (
-              <DeliveryTracker
-                documents={documents}
-                onUpdateDeliveryStatus={handleUpdateDeliveryStatus}
-              />
-            )}
-
-            {activeTab === 'admin' && (
-              <AdminBackoffice
-                users={users}
-                onApproveUser={handleApproveUser}
-                onToggleSuspendUser={handleToggleSuspendUser}
-                onAddUser={handleAddUser}
-                onDeleteUser={handleDeleteUser}
-                currentUser={currentUser}
-                logs={logs}
-                onTriggerBackup={handleTriggerBackup}
-                onRestoreBackup={handleRestoreBackup}
-              />
-            )}
-
-            {activeTab === 'workspace' && (
-              <GoogleDriveSync
-                products={products}
-                documents={documents}
-              />
-            )}
-
-            {activeTab === 'ai' && (
-              <GeminiAssistant />
-            )}
-          </main>
-        </div>
+            </footer>
+          </>
+        )}
       </div>
 
-      {/* Brand Concept & Packaging Modal (Showcasing the attached image & brand specs) */}
+      {/* Brand Concept & Packaging Modal */}
       {brandBoardModalOpen && (
         <div className="fixed inset-0 z-50 bg-[#23311D]/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-[#F7F5EF] rounded-2xl max-w-5xl w-full p-5 sm:p-6 shadow-2xl border border-[#E6E2D6] my-8 space-y-5">
@@ -682,15 +1003,18 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Login Modal */}
+      {/* Login Switcher Modal */}
       <LoginModal
         isOpen={loginModalOpen}
         users={users}
         currentUser={currentUser}
-        onLogin={user => {
+        onLogin={(user, token) => {
           setCurrentUser(user);
+          if (token !== undefined) setGoogleAccessToken(token);
           setLoginModalOpen(false);
+          showToast(`สลับบัญชีเป็น ${user.name} (${user.email})`);
         }}
+        onRegisterNewMember={handleRegisterGmailUser}
         onClose={() => setLoginModalOpen(false)}
       />
 
@@ -700,34 +1024,6 @@ export const App: React.FC = () => {
         onScanSuccess={handleScanDetected}
         onClose={() => setScannerOpen(false)}
       />
-
-      {/* Footer matching the bottom bar of the attached KAEN GREEN image */}
-      <footer className="bg-[#5A8F3E] text-white py-4 px-4 sm:px-6 lg:px-8 mt-8 border-t border-[#436E2C]">
-        <div className="max-w-[1440px] mx-auto flex flex-col md:flex-row items-center justify-between gap-4 text-xs">
-          <div className="flex items-center gap-3">
-            <span className="font-display font-bold text-sm tracking-wide">KAEN GREEN</span>
-            <span aria-hidden="true" className="text-white/60">·</span>
-            <span className="text-white/90">ผักปลอดภัยจากไทขอนแก่น</span>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-white/95">
-            <span className="flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-[#F2C94C]" />
-              <span>ส่งได้ทุกวัน 07:00 - 18:00 น.</span>
-            </span>
-            <span>LINE: @kaengreen</span>
-            <span className="flex items-center gap-1.5">
-              <Phone className="w-3.5 h-3.5 text-[#F2C94C]" />
-              <span className="tabular-nums">082-369-2868</span>
-            </span>
-            <span>FB: Kaen Green</span>
-            <span className="flex items-center gap-1.5">
-              <MapPin className="w-3.5 h-3.5 text-[#F2C94C]" />
-              <span>ปลูกที่ขอนแก่น ส่งความสดถึงคุณ</span>
-            </span>
-          </div>
-        </div>
-      </footer>
     </div>
   );
 };
