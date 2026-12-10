@@ -75,21 +75,13 @@ export const App: React.FC = () => {
   const [brandBoardModalOpen, setBrandBoardModalOpen] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  const [logs, setLogs] = useState<{ id: string; action: string; user: string; details: string; timestamp: string }[]>([
-    {
-      id: 'log-1',
-      action: 'SYSTEM_START',
-      user: 'ปณิธาน ศรีบุญเรือง (Master Admin)',
-      details: 'เข้าสู่ระบบ KAEN GREEN POS & Cloud Inventory',
-      timestamp: new Date().toISOString()
-    }
-  ]);
+  const [logs, setLogs] = useState<{ id: string; action: string; user: string; details: string; timestamp: string }[]>([]);
 
   // Current Logged-In User
   const [currentUser, setCurrentUser] = useState<User>(INITIAL_USERS[0]);
 
   // Notifications State
-  const [notifications] = useState<AppNotification[]>(INITIAL_NOTIFICATIONS);
+  const [notifications, setNotifications] = useState<AppNotification[]>(INITIAL_NOTIFICATIONS);
 
   // Camera Scanner Modal State
   const [scannerOpen, setScannerOpen] = useState(false);
@@ -123,13 +115,14 @@ export const App: React.FC = () => {
       const res = await fetch('/api/data');
       if (res.ok) {
         const data = await res.json();
-        if (Array.isArray(data.products) && data.products.length > 0) setProducts(data.products);
-        if (Array.isArray(data.documents) && data.documents.length > 0) setDocuments(data.documents);
-        if (Array.isArray(data.movements) && data.movements.length > 0) setMovements(data.movements);
+        if (Array.isArray(data.products)) setProducts(data.products);
+        if (Array.isArray(data.documents)) setDocuments(data.documents);
+        if (Array.isArray(data.movements)) setMovements(data.movements);
         if (Array.isArray(data.users) && data.users.length > 0) setUsers(data.users);
-        if (Array.isArray(data.customers) && data.customers.length > 0) setCustomers(data.customers);
-        if (Array.isArray(data.suppliers) && data.suppliers.length > 0) setSuppliers(data.suppliers);
-        if (Array.isArray(data.logs) && data.logs.length > 0) setLogs(data.logs);
+        if (Array.isArray(data.customers)) setCustomers(data.customers);
+        if (Array.isArray(data.suppliers)) setSuppliers(data.suppliers);
+        if (Array.isArray(data.notifications)) setNotifications(data.notifications);
+        if (Array.isArray(data.logs)) setLogs(data.logs);
       }
     } catch (e) {
       // Fallback silently

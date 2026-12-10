@@ -114,9 +114,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       }
     } catch (err: any) {
       const code = err?.code || '';
-      if (code === 'auth/popup-blocked' || code === 'auth/popup-closed-by-user' || code === 'auth/unauthorized-domain') {
+      if (code === 'auth/configuration-missing') {
         setStatusType('error');
-        setStatusMessage('เบราว์เซอร์บล็อกหน้าต่างป๊อปอัป Google Sign-In กรุณากรอกอีเมล Gmail ด้านล่างเพื่อเข้าสู่ระบบและตรวจสอบสิทธิ์');
+        setStatusMessage('ระบบยังไม่ได้เปิดใช้งาน Google Sign-In Popup กรุณากรอกอีเมล Gmail ด้านล่างเพื่อเข้าสู่ระบบและตรวจสอบสิทธิ์');
+      } else if (code === 'auth/popup-blocked' || code === 'auth/popup-closed-by-user' || code === 'auth/unauthorized-domain') {
+        setStatusType('error');
+        setStatusMessage('เบราว์เซอร์บล็อกหน้าต่างป๊อปอัป Google Sign-In กรุณากรอกอีเมล Gmail ด้านล่างเพื่อเข้าสู่ระบบ');
       } else {
         setStatusType('error');
         setStatusMessage('ไม่สามารถเปิด Google Sign-In Popup ได้ กรุณาเข้าสู่ระบบด้วยอีเมล Gmail ด้านล่าง');

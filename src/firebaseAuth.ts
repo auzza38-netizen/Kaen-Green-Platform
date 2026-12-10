@@ -9,8 +9,34 @@ import {
   User as FirebaseUser
 } from 'firebase/auth';
 
-const getRuntimeFirebaseConfig = () => {
-  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env || {};
+interface FirebaseRuntimeConfig {
+  apiKey?: string;
+  authDomain?: string;
+  projectId?: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+  appId?: string;
+}
+
+const configModules = import.meta.glob<
+  { default?: FirebaseRuntimeConfig } & FirebaseRuntimeConfig
+>('../firebase-applet-config.json', { eager: true });
+
+const getRuntimeFirebaseConfig = (): FirebaseRuntimeConfig | null => {
+  const fileModule = configModules['../firebase-applet-config.json'];
+  const fileConfig = fileModule?.default || fileModule;
+  if (fileConfig?.apiKey && fileConfig?.authDomain && fileConfig?.projectId) {
+    return {
+      apiKey: fileConfig.apiKey,
+      authDomain: fileConfig.authDomain,
+      projectId: fileConfig.projectId,
+      storageBucket: fileConfig.storageBucket,
+      messagingSenderId: fileConfig.messagingSenderId,
+      appId: fileConfig.appId
+    };
+  }
+
+  const env = import.meta.env;
   const apiKey = env.VITE_FIREBASE_API_KEY;
   const authDomain = env.VITE_FIREBASE_AUTH_DOMAIN;
   const projectId = env.VITE_FIREBASE_PROJECT_ID;
@@ -46,9 +72,6 @@ try {
 }
 
 const provider = new GoogleAuthProvider();
-// Preserve Workspace OAuth scopes (Google Sheets & Drive)
-provider.addScope('https://www.googleapis.com/auth/spreadsheets');
-provider.addScope('https://www.googleapis.com/auth/drive.file');
 provider.setCustomParameters({
   prompt: 'select_account'
 });

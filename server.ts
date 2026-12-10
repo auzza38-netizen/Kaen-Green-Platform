@@ -80,15 +80,7 @@ function loadDB(): DBState {
     customers: INITIAL_CUSTOMERS,
     suppliers: INITIAL_SUPPLIERS,
     notifications: INITIAL_NOTIFICATIONS,
-    logs: [
-      {
-        id: 'log-1',
-        action: 'SYSTEM_INIT',
-        user: 'System',
-        details: 'เริ่มต้นระบบคลังสินค้า KAEN GREEN POS & Cloud Inventory',
-        timestamp: new Date().toISOString()
-      }
-    ]
+    logs: []
   };
   saveDB(defaultState);
   return defaultState;

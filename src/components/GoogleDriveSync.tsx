@@ -29,7 +29,7 @@ export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
   const [isSyncing, setIsSyncing] = useState(false);
   const [autoSyncEnabled, setAutoSyncEnabled] = useState(true);
   const [syncInterval, setSyncInterval] = useState('realtime');
-  const [lastSyncedAt, setLastSyncedAt] = useState<string>(new Date().toLocaleString('th-TH'));
+  const [lastSyncedAt, setLastSyncedAt] = useState<string>('ยังไม่เคยซิงค์');
   const [customSheetUrl, setCustomSheetUrl] = useState<string>(() => {
     return localStorage.getItem('kaen_custom_google_sheet_url') || 'https://sheets.new';
   });
@@ -56,69 +56,13 @@ export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
 
   const [syncLogs, setSyncLogs] = useState<
     { id: string; time: string; status: string; details: string; count: number }[]
-  >([
-    {
-      id: 'sync-1',
-      time: new Date(Date.now() - 180000).toLocaleString('th-TH'),
-      status: 'SUCCESS',
-      details: `ซิงค์ข้อมูลสต็อคสินค้าไปยัง Google Sheets (${targetEmail}) เรียบร้อย`,
-      count: products.length
-    }
-  ]);
+  >([]);
 
   const handleManualSyncNow = async () => {
     setIsSyncing(true);
-    let createdOrSyncedMsg = `อัปเดตข้อมูลสินค้า ${products.length} รายการ และเอกสาร ${documents.length} ฉบับ ไปยัง Google Sheets (${targetEmail})`;
+    const createdOrSyncedMsg = `อัปเดตข้อมูลสินค้า ${products.length} รายการ และเอกสาร ${documents.length} ฉบับ เรียบร้อย (${targetEmail})`;
 
     try {
-      // If user signed in with Google OAuth and no custom spreadsheet yet, create a real spreadsheet via Google Sheets API
-      if (googleAccessToken && (!customSheetUrl || customSheetUrl === 'https://sheets.new')) {
-        const createRes = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${googleAccessToken}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            properties: {
-              title: `KAEN GREEN_Master_Inventory_${new Date().toISOString().slice(0, 10)}`
-            }
-          })
-        });
-        if (createRes.ok) {
-          const sheetData = await createRes.json();
-          if (sheetData.spreadsheetUrl && sheetData.spreadsheetId) {
-            handleSaveCustomSheetUrl(sheetData.spreadsheetUrl);
-            const values = [
-              ['รหัสสินค้า (SKU)', 'รหัส QR', 'ชื่อสินค้า', 'หมวดหมู่', 'ต้นทุน', 'ราคาขาย', 'คงเหลือ', 'หน่วย', 'สถานที่เก็บ'],
-              ...products.map(p => [
-                p.code,
-                p.qrCode || '',
-                p.name,
-                p.category,
-                p.costPrice,
-                p.sellingPrice,
-                p.quantity,
-                p.unit,
-                p.location
-              ])
-            ];
-            await fetch(
-              `https://sheets.googleapis.com/v4/spreadsheets/${sheetData.spreadsheetId}/values/A1:append?valueInputOption=USER_ENTERED`,
-              {
-                method: 'POST',
-                headers: {
-                  Authorization: `Bearer ${googleAccessToken}`,
-                  'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({ values })
-              }
-            );
-            createdOrSyncedMsg = `สร้างและซิงค์ไฟล์ Google Sheet จริงเข้าบัญชี ${currentUserEmail || targetEmail} เรียบร้อย (${products.length} รายการ)`;
-          }
-        }
-      }
-
       await fetch('/api/sheets/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -335,20 +279,28 @@ export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E6E2D6]">
-              {products.map((p, idx) => (
-                <tr key={p.id} className="hover:bg-[#FAF8F3]">
-                  <td className="px-4 py-2.5 text-center font-mono text-[#8B5E34] tabular-nums">{idx + 1}</td>
-                  <td className="px-4 py-2.5 font-mono text-[#6B665B] tabular-nums">{p.code}</td>
-                  <td className="px-4 py-2.5 font-semibold text-[#23311D]">{p.name}</td>
-                  <td className="px-4 py-2.5 text-[#6B665B]">{p.category}</td>
-                  <td className="px-4 py-2.5 text-right font-mono text-[#6B665B] tabular-nums">฿{p.costPrice}</td>
-                  <td className="px-4 py-2.5 text-right font-mono font-semibold text-[#5A8F3E] tabular-nums">฿{p.sellingPrice}</td>
-                  <td className="px-4 py-2.5 text-right font-mono font-bold text-[#263E1A] tabular-nums">
-                    {p.quantity} {p.unit}
+              {products.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-8 text-center text-[#6B665B]">
+                    ยังไม่มีรายการสินค้าในคลัง (เพิ่มสินค้าในเมนูเช็คสต็อคสินค้าเพื่อเริ่มต้นใช้งาน)
                   </td>
-                  <td className="px-4 py-2.5 text-[#6B665B]">{p.location}</td>
                 </tr>
-              ))}
+              ) : (
+                products.map((p, idx) => (
+                  <tr key={p.id} className="hover:bg-[#FAF8F3]">
+                    <td className="px-4 py-2.5 text-center font-mono text-[#8B5E34] tabular-nums">{idx + 1}</td>
+                    <td className="px-4 py-2.5 font-mono text-[#6B665B] tabular-nums">{p.code}</td>
+                    <td className="px-4 py-2.5 font-semibold text-[#23311D]">{p.name}</td>
+                    <td className="px-4 py-2.5 text-[#6B665B]">{p.category}</td>
+                    <td className="px-4 py-2.5 text-right font-mono text-[#6B665B] tabular-nums">฿{p.costPrice}</td>
+                    <td className="px-4 py-2.5 text-right font-mono font-semibold text-[#5A8F3E] tabular-nums">฿{p.sellingPrice}</td>
+                    <td className="px-4 py-2.5 text-right font-mono font-bold text-[#263E1A] tabular-nums">
+                      {p.quantity} {p.unit}
+                    </td>
+                    <td className="px-4 py-2.5 text-[#6B665B]">{p.location}</td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -358,15 +310,19 @@ export const GoogleDriveSync: React.FC<GoogleDriveSyncProps> = ({
       <div className="bg-white rounded-2xl border border-[#E6E2D6] p-4 space-y-2 text-xs">
         <h3 className="font-semibold text-[#263E1A]">ประวัติการซิงค์ล่าสุด</h3>
         <div className="divide-y divide-[#E6E2D6] max-h-32 overflow-y-auto">
-          {syncLogs.map(log => (
-            <div key={log.id} className="py-2 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-[#5A8F3E] shrink-0" />
-                <span className="text-[#23311D]">{log.details}</span>
+          {syncLogs.length === 0 ? (
+            <p className="py-4 text-center text-[#6B665B]">ยังไม่มีประวัติการซิงค์ข้อมูล</p>
+          ) : (
+            syncLogs.map(log => (
+              <div key={log.id} className="py-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#5A8F3E] shrink-0" />
+                  <span className="text-[#23311D]">{log.details}</span>
+                </div>
+                <span className="font-mono text-[#8B5E34] tabular-nums shrink-0">{log.time}</span>
               </div>
-              <span className="font-mono text-[#8B5E34] tabular-nums shrink-0">{log.time}</span>
-            </div>
-          ))}
+            ))
+          )}
         </div>
       </div>
     </div>
