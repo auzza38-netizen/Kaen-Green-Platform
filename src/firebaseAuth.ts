@@ -19,39 +19,28 @@ interface FirebaseRuntimeConfig {
 }
 
 const configModules = import.meta.glob<
-  { default?: FirebaseRuntimeConfig } & FirebaseRuntimeConfig
+  { default: Omit<FirebaseRuntimeConfig, 'apiKey'> }
 >('../firebase-applet-config.json', { eager: true });
 
 const getRuntimeFirebaseConfig = (): FirebaseRuntimeConfig | null => {
-  const fileModule = configModules['../firebase-applet-config.json'];
-  const fileConfig = fileModule?.default || fileModule;
-  if (fileConfig?.apiKey && fileConfig?.authDomain && fileConfig?.projectId) {
-    return {
-      apiKey: fileConfig.apiKey,
-      authDomain: fileConfig.authDomain,
-      projectId: fileConfig.projectId,
-      storageBucket: fileConfig.storageBucket,
-      messagingSenderId: fileConfig.messagingSenderId,
-      appId: fileConfig.appId
-    };
-  }
-
   const env = import.meta.env;
-  const apiKey = env.VITE_FIREBASE_API_KEY;
-  const authDomain = env.VITE_FIREBASE_AUTH_DOMAIN;
-  const projectId = env.VITE_FIREBASE_PROJECT_ID;
+  const apiKey = env.VITE_FIREBASE_API_KEY?.trim();
+  if (!apiKey) return null;
 
-  if (apiKey && authDomain && projectId) {
-    return {
-      apiKey,
-      authDomain,
-      projectId,
-      storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET,
-      messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID,
-      appId: env.VITE_FIREBASE_APP_ID
-    };
-  }
-  return null;
+  const fileConfig = configModules['../firebase-applet-config.json']?.default;
+  const authDomain = env.VITE_FIREBASE_AUTH_DOMAIN || fileConfig?.authDomain;
+  const projectId = env.VITE_FIREBASE_PROJECT_ID || fileConfig?.projectId;
+  if (!authDomain || !projectId) return null;
+
+  const projectDefaults = projectId === fileConfig?.projectId ? fileConfig : undefined;
+  return {
+    apiKey,
+    authDomain,
+    projectId,
+    storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || projectDefaults?.storageBucket,
+    messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || projectDefaults?.messagingSenderId,
+    appId: env.VITE_FIREBASE_APP_ID || projectDefaults?.appId
+  };
 };
 
 let app: FirebaseApp | null = null;
