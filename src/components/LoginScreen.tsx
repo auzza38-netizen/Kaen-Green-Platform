@@ -173,7 +173,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       if (code === 'auth/configuration-missing') {
         setStatusType('error');
         setStatusMessage(
-          'ยังไม่ได้ตั้งค่า Firebase API Key ในหน้านี้ (หรือยังเป็นเวอร์ชันเก่าบน Netlify) — กรุณารี deploy เวอร์ชันล่าสุด หรือเพิ่มตัวแปร VITE_FIREBASE_API_KEY ใน Netlify Environment Variables'
+          'ยังไม่ได้ตั้งค่า Firebase API Key ในหน้านี้ — กรุณาเพิ่มตัวแปร VITE_FIREBASE_WEB_API_KEY ใน Environment Variables บน Netlify แล้วสั่ง Deploy ใหม่'
         );
       } else if (code === 'auth/unauthorized-domain') {
         setStatusType('error');

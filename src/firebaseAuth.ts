@@ -21,18 +21,21 @@ export interface FirebaseRuntimeConfig {
   appId?: string;
 }
 
-const buildRuntimeFirebaseConfig = (overrideApiKey?: string): FirebaseRuntimeConfig | null => {
+const cleanEnvValue = (value?: string): string =>
+  typeof value === 'string' ? value.trim().replace(/^["']|["']$/g, '') : '';
+
+const buildRuntimeFirebaseConfig = (): FirebaseRuntimeConfig | null => {
   const env = import.meta.env;
   const fileConfig = fileConfigJson as FirebaseRuntimeConfig | undefined;
 
   const apiKey =
-    overrideApiKey?.trim() ||
-    env.VITE_FIREBASE_API_KEY?.trim() ||
-    fileConfig?.apiKey?.trim();
+    cleanEnvValue(env.VITE_FIREBASE_WEB_API_KEY) ||
+    cleanEnvValue(env.VITE_FIREBASE_API_KEY) ||
+    cleanEnvValue(fileConfig?.apiKey);
   if (!apiKey) return null;
 
-  const authDomain = env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || fileConfig?.authDomain?.trim();
-  const projectId = env.VITE_FIREBASE_PROJECT_ID?.trim() || fileConfig?.projectId?.trim();
+  const authDomain = cleanEnvValue(env.VITE_FIREBASE_AUTH_DOMAIN) || cleanEnvValue(fileConfig?.authDomain);
+  const projectId = cleanEnvValue(env.VITE_FIREBASE_PROJECT_ID) || cleanEnvValue(fileConfig?.projectId);
   if (!authDomain || !projectId) return null;
 
   const projectDefaults = projectId === fileConfig?.projectId ? fileConfig : undefined;
@@ -41,11 +44,11 @@ const buildRuntimeFirebaseConfig = (overrideApiKey?: string): FirebaseRuntimeCon
     authDomain,
     projectId,
     firestoreDatabaseId:
-      env.VITE_FIREBASE_DATABASE_ID?.trim() || projectDefaults?.firestoreDatabaseId?.trim(),
-    storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET?.trim() || projectDefaults?.storageBucket,
+      cleanEnvValue(env.VITE_FIREBASE_DATABASE_ID) || cleanEnvValue(projectDefaults?.firestoreDatabaseId),
+    storageBucket: cleanEnvValue(env.VITE_FIREBASE_STORAGE_BUCKET) || cleanEnvValue(projectDefaults?.storageBucket),
     messagingSenderId:
-      env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() || projectDefaults?.messagingSenderId,
-    appId: env.VITE_FIREBASE_APP_ID?.trim() || projectDefaults?.appId
+      cleanEnvValue(env.VITE_FIREBASE_MESSAGING_SENDER_ID) || cleanEnvValue(projectDefaults?.messagingSenderId),
+    appId: cleanEnvValue(env.VITE_FIREBASE_APP_ID) || cleanEnvValue(projectDefaults?.appId)
   };
 };
 
@@ -71,29 +74,20 @@ const applyFirebaseConfig = (config: FirebaseRuntimeConfig | null) => {
   }
 };
 
-// Synchronously initialize if build-time key/config is already available
+// Synchronously initialize directly from frontend env & firebase-applet-config.json
 applyFirebaseConfig(firebaseConfig);
 
 let initPromise: Promise<boolean> | null = null;
 
 export const initializeFirebase = async (): Promise<boolean> => {
-  if (auth && db) return true;
+  if (!auth || !db) {
+    applyFirebaseConfig(buildRuntimeFirebaseConfig());
+  }
+  if (!auth) return false;
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
     try {
-      const localConfig = buildRuntimeFirebaseConfig();
-      if (localConfig) {
-        applyFirebaseConfig(localConfig);
-      } else if (typeof fetch !== 'undefined') {
-        const res = await fetch('/api/firebase-browser-config', { cache: 'no-store' });
-        if (res.ok) {
-          const data = (await res.json()) as { apiKey?: string };
-          const runtimeConfig = buildRuntimeFirebaseConfig(data?.apiKey);
-          applyFirebaseConfig(runtimeConfig);
-        }
-      }
-
       if (db) {
         try {
           await getDocFromServer(doc(db, 'test', 'connection'));
