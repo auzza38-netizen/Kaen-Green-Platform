@@ -40,9 +40,13 @@ export const PoOcrModal: React.FC<PoOcrModalProps> = ({
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 4.5 * 1024 * 1024) {
+      setErrorMsg('ไฟล์มีขนาดใหญ่เกิน 4.5 MB กรุณาย่อขนาดไฟล์ภาพหรือ PDF ก่อนอัปโหลด');
+      return;
+    }
     setErrorMsg('');
     setFileName(file.name);
-    setMimeType(file.type || 'image/png');
+    setMimeType(file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png'));
 
     const reader = new FileReader();
     reader.onload = ev => {
@@ -83,9 +87,29 @@ export const PoOcrModal: React.FC<PoOcrModalProps> = ({
         })
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.poData) {
-        setErrorMsg(data.error || 'ไม่สามารถอ่านข้อมูลใบ PO ได้ กรุณาตรวจสอบไฟล์และลองใหม่อีกครั้ง');
+      if (res.status === 413) {
+        setErrorMsg('ไฟล์ใบ PO มีขนาดใหญ่เกินที่เซิร์ฟเวอร์รองรับ กรุณาย่อขนาดไฟล์ให้ไม่เกิน 4 MB แล้วลองใหม่');
+        return;
+      }
+
+      const rawBody = await res.text();
+      let data: any = null;
+      try {
+        data = rawBody ? JSON.parse(rawBody) : null;
+      } catch {
+        const trimmed = rawBody.trim().toLowerCase();
+        if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html')) {
+          setErrorMsg(
+            'ปลายทาง OCR (/api/ocr/po) ยังไม่เปิดทำงานบนเซิร์ฟเวอร์นี้ — กรุณา Deploy โค้ดล่าสุดขึ้น Netlify และตั้งค่าตัวแปร GEMINI_API_KEY ใน Netlify Environment Variables (เปิดสิทธิ์ Functions)'
+          );
+          return;
+        }
+        setErrorMsg(`ระบบ OCR ตอบกลับในรูปแบบที่ไม่ถูกต้อง (HTTP ${res.status})`);
+        return;
+      }
+
+      if (!res.ok || !data?.poData) {
+        setErrorMsg(data?.error || 'ไม่สามารถอ่านข้อมูลใบ PO ได้ กรุณาตรวจสอบไฟล์และลองใหม่อีกครั้ง');
         return;
       }
 

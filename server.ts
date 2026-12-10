@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI, Type } from '@google/genai';
+import { parsePoWithGemini } from './netlify/functions/ocr-po.mjs';
 import {
   INITIAL_PRODUCTS,
   INITIAL_MOVEMENTS,
@@ -678,139 +678,23 @@ async function startServer() {
   app.post('/api/ocr/po', async (req, res) => {
     try {
       const { fileDataBase64, mimeType, rawText, products: clientProducts } = req.body;
-      const apiKey = process.env.GEMINI_API_KEY;
-
-      if (!apiKey) {
-        return res.status(400).json({
-          error:
-            'ยังไม่ได้ตั้งค่า GEMINI_API_KEY ใน Secrets ของระบบ กรุณาเพิ่มคีย์ใน Settings > Secrets เพื่อใช้งาน OCR อ่านใบ PO'
-        });
-      }
-
-      if (!fileDataBase64 && (!rawText || !String(rawText).trim())) {
-        return res.status(400).json({
-          error: 'กรุณาอัปโหลดไฟล์ภาพ/PDF ใบสั่งซื้อ (PO) หรือวางข้อความจากใบ PO'
-        });
-      }
-
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build'
-          }
-        }
-      });
-
       const catalog = Array.isArray(clientProducts) && clientProducts.length > 0 ? clientProducts : db.products;
-      const catalogHint =
-        catalog.length > 0
-          ? `\nรายการสินค้าที่มีในคลังปัจจุบัน (ให้จับคู่ productCode และ productName ให้ตรงที่สุดถ้าเป็นสินค้าเดียวกัน):\n${catalog
-              .slice(0, 80)
-              .map((p: any) => `- [${p.code}] ${p.name} (หน่วย: ${p.unit}, ราคาขาย: ${p.sellingPrice})`)
-              .join('\n')}`
-          : '';
-
-      const promptText = `อ่านข้อมูลจากใบสั่งซื้อ (Purchase Order / PO) นี้ด้วย OCR และแยกข้อมูลสำคัญออกมาเป็น JSON ตามสคีมาที่กำหนดให้ครบถ้วนและแม่นยำที่สุด:
-- แยกเลขที่ใบ PO (poNumber), วันที่ (poDate), ชื่อบริษัท/ลูกค้าผู้สั่งซื้อ (customerName), ชื่อผู้ติดต่อ/ผู้รับสินค้า (recipientName), เบอร์โทร (customerPhone), เลขประจำตัวผู้เสียภาษี (customerTaxId), ที่อยู่จัดส่ง (customerAddress), หมายเหตุ (notes)
-- แยกรายการสินค้าทั้งหมด (items): รหัสสินค้า (productCode), ชื่อสินค้า (productName), หน่วยนับ (unit), จำนวน (quantity เป็นตัวเลข), ราคาต่อหน่วย (unitPrice เป็นตัวเลข), ยอดรวมรายการ (amount เป็นตัวเลข)
-- หากไฟล์ไม่มีรหัสสินค้า ให้ใช้ค่าว่าง "" หรือจับคู่จากคลังสินค้าด้านล่าง${catalogHint}`;
-
-      const parts: any[] = [];
-      if (fileDataBase64 && mimeType) {
-        const cleanBase64 = String(fileDataBase64).replace(/^data:[^;]+;base64,/, '');
-        parts.push({
-          inlineData: {
-            mimeType: String(mimeType),
-            data: cleanBase64
-          }
-        });
-      }
-      if (rawText && String(rawText).trim()) {
-        parts.push({ text: `ข้อความจากใบ PO:\n${String(rawText).trim()}` });
-      }
-      parts.push({ text: promptText });
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: { parts },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              poNumber: { type: Type.STRING, description: 'Purchase Order number (เลขที่ใบ PO)' },
-              poDate: { type: Type.STRING, description: 'PO issue date if present' },
-              customerName: { type: Type.STRING, description: 'Buyer / customer company name' },
-              recipientName: { type: Type.STRING, description: 'Recipient or contact person name' },
-              customerPhone: { type: Type.STRING, description: 'Phone number' },
-              customerTaxId: { type: Type.STRING, description: 'Tax ID number' },
-              customerAddress: { type: Type.STRING, description: 'Delivery or billing address' },
-              notes: { type: Type.STRING, description: 'Notes or delivery instructions' },
-              items: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    productCode: { type: Type.STRING, description: 'Product code / SKU / Barcode' },
-                    productName: { type: Type.STRING, description: 'Product name' },
-                    unit: { type: Type.STRING, description: 'Unit of measurement' },
-                    quantity: { type: Type.NUMBER, description: 'Ordered quantity' },
-                    unitPrice: { type: Type.NUMBER, description: 'Price per unit' },
-                    amount: { type: Type.NUMBER, description: 'Line total amount' }
-                  }
-                }
-              }
-            }
-          }
-        }
+      const poData = await parsePoWithGemini({
+        fileDataBase64,
+        mimeType,
+        rawText,
+        catalog,
+        apiKey: process.env.GEMINI_API_KEY
       });
-
-      const parsed = JSON.parse((response.text ?? '{}').trim());
-      const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
-
-      const matchedItems = rawItems.map((item: any) => {
-        const code = String(item.productCode || '').trim().toLowerCase();
-        const name = String(item.productName || '').trim().toLowerCase();
-        const foundProd = catalog.find((p: any) => {
-          const pCode = String(p.code || '').trim().toLowerCase();
-          const pName = String(p.name || '').trim().toLowerCase();
-          return (code && pCode === code) || (name && (pName === name || pName.includes(name) || name.includes(pName)));
-        });
-
-        const qty = Math.max(1, Number(item.quantity) || 1);
-        const unitPrice = Number(item.unitPrice) || foundProd?.sellingPrice || 0;
-        const amount = Number(item.amount) || Number((qty * unitPrice).toFixed(2));
-
-        return {
-          productId: foundProd?.id || '',
-          productCode: foundProd?.code || String(item.productCode || `OCR-${Math.floor(100 + Math.random() * 900)}`),
-          productName: foundProd?.name || String(item.productName || 'สินค้าจากใบ PO'),
-          unit: String(item.unit || foundProd?.unit || 'หน่วย'),
-          quantity: qty,
-          unitPrice,
-          amount
-        };
-      });
-
-      res.json({
-        success: true,
-        poData: {
-          poNumber: String(parsed.poNumber || ''),
-          poDate: String(parsed.poDate || ''),
-          customerName: String(parsed.customerName || ''),
-          recipientName: String(parsed.recipientName || ''),
-          customerPhone: String(parsed.customerPhone || ''),
-          customerTaxId: String(parsed.customerTaxId || ''),
-          customerAddress: String(parsed.customerAddress || ''),
-          notes: String(parsed.notes || ''),
-          items: matchedItems
-        }
-      });
+      res.json({ success: true, poData });
     } catch (error: any) {
       console.error('PO OCR Error:', error);
-      res.status(500).json({
-        error: `ไม่สามารถอ่านข้อมูลใบ PO ด้วย OCR ได้: ${error?.message || 'โปรดลองใหม่อีกครั้ง'}`
+      const status = Number(error?.statusCode) || 500;
+      res.status(status).json({
+        error:
+          status === 400
+            ? error.message
+            : `ไม่สามารถอ่านข้อมูลใบ PO ด้วย OCR ได้: ${error?.message || 'โปรดลองใหม่อีกครั้ง'}`
       });
     }
   });
