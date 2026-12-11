@@ -2,7 +2,11 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import { createServer as createViteServer } from 'vite';
-import { formatGeminiOcrError, parsePoWithGemini } from './netlify/functions/ocr-po.mjs';
+import {
+  formatGeminiOcrError,
+  parsePoWithGemini,
+  verifyGeminiOcrConnection
+} from './netlify/functions/ocr-po.mjs';
 import {
   INITIAL_PRODUCTS,
   INITIAL_MOVEMENTS,
@@ -674,23 +678,32 @@ async function startServer() {
     }
   });
 
-  // PO OCR Parsing Endpoint (Gemini Multimodal -> Structured PO JSON)
+  // PO OCR Diagnostic & Parsing Endpoints (Gemini / Vertex AI Express -> Structured PO JSON)
+  app.get('/api/ocr/po', async (_req, res) => {
+    const result = await verifyGeminiOcrConnection({ apiKey: process.env.GEMINI_API_KEY });
+    res.set('Cache-Control', 'no-store');
+    res.json(result);
+  });
+
   app.post('/api/ocr/po', async (req, res) => {
     try {
       const { fileDataBase64, mimeType, rawText, products: clientProducts } = req.body;
       const catalog = Array.isArray(clientProducts) && clientProducts.length > 0 ? clientProducts : db.products;
-      const poData = await parsePoWithGemini({
+      const { poData, meta } = await parsePoWithGemini({
         fileDataBase64,
         mimeType,
         rawText,
         catalog,
         apiKey: process.env.GEMINI_API_KEY
       });
-      res.json({ success: true, poData });
+      res.json({ success: true, poData, meta });
     } catch (error: any) {
       console.error('PO OCR Error:', error);
       const formatted = formatGeminiOcrError(error);
-      res.status(formatted.status).json({ error: formatted.message });
+      res.status(formatted.status).json({
+        error: formatted.message,
+        diagnostics: formatted.diagnostics
+      });
     }
   });
 

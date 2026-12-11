@@ -13,102 +13,46 @@ const readServerEnv = (key) => {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const extractGeminiErrorInfo = (error) => {
-  const rawMessage = error instanceof Error ? error.message : String(error || '');
-  let code = Number(error?.status || error?.statusCode || 0);
-  let statusText = '';
-  let message = rawMessage;
-
-  try {
-    const parsed = JSON.parse(rawMessage);
-    if (parsed?.error) {
-      code = Number(parsed.error.code || code);
-      statusText = String(parsed.error.status || '');
-      message = String(parsed.error.message || rawMessage);
-    }
-  } catch {
-    // Raw message is plain text
-  }
-
-  const combined = `${code} ${statusText} ${message} ${rawMessage}`.toUpperCase();
-  return { code, statusText, message, rawMessage, combined };
+export const detectGeminiKeyType = (apiKey) => {
+  const cleaned = cleanEnv(apiKey);
+  if (!cleaned) return 'missing';
+  if (cleaned.startsWith('AQ.')) return 'vertex-aq';
+  if (cleaned.startsWith('AIza')) return 'aistudio-aiza';
+  return 'unknown';
 };
 
-export const formatGeminiOcrError = (error) => {
-  if (error?.statusCode === 400 && error?.isUserError) {
-    return { status: 400, message: error.message };
-  }
+export const resolveGeminiRuntimeContext = (overrideApiKey) => {
+  const apiKey = cleanEnv(overrideApiKey) || readServerEnv('GEMINI_API_KEY');
+  const keyType = detectGeminiKeyType(apiKey);
+  const explicitVertex = readServerEnv('GOOGLE_GENAI_USE_VERTEXAI').toLowerCase() === 'true';
+  const useVertexAi = keyType === 'vertex-aq' || explicitVertex;
+  const mode = useVertexAi ? 'vertexai' : 'gemini-developer-api';
+  const endpoint = useVertexAi
+    ? 'aiplatform.googleapis.com (Vertex AI Express)'
+    : 'generativelanguage.googleapis.com (Gemini Developer API)';
 
-  const info = extractGeminiErrorInfo(error);
+  const customModel = readServerEnv('GEMINI_MODEL');
+  const defaultModels = useVertexAi
+    ? ['gemini-2.5-flash', 'gemini-2.5-flash-lite']
+    : ['gemini-4-hydrogen'];
 
-  if (info.code === 403 || info.combined.includes('PERMISSION_DENIED') || info.combined.includes('ACCESS_DENIED')) {
-    return {
-      status: 403,
-      message:
-        'API Key ในตัวแปร GEMINI_API_KEY ไม่มีสิทธิ์ใช้งานบริการ Gemini API (403 PERMISSION_DENIED) — กรุณาสร้างคีย์ใหม่จาก Google AI Studio (aistudio.google.com/apikey) โดยไม่ตั้งค่า HTTP Referrer restriction และเปิดสิทธิ์ Generative Language API แล้วนำไปอัปเดตใน Netlify Environment Variables > GEMINI_API_KEY (เปิดสิทธิ์ Functions) จากนั้นสั่ง Deploy ใหม่'
-    };
-  }
-
-  if (info.code === 400 && (info.combined.includes('API_KEY_INVALID') || info.combined.includes('API KEY NOT VALID'))) {
-    return {
-      status: 400,
-      message:
-        'ค่า GEMINI_API_KEY ไม่ถูกต้อง (API_KEY_INVALID) — กรุณาตรวจสอบคีย์จาก Google AI Studio (aistudio.google.com/apikey) ใน Settings > Secrets หรือ Netlify Environment Variables'
-    };
-  }
-
-  if (info.code === 429 || info.combined.includes('RESOURCE_EXHAUSTED')) {
-    return {
-      status: 429,
-      message:
-        'โควต้าการใช้งาน Gemini API เต็มชั่วคราว (429 RESOURCE_EXHAUSTED) — กรุณารอสักครู่แล้วลองใหม่ หรือตรวจสอบโควต้า/Billing ของ API Key'
-    };
-  }
-
-  if (info.code === 404 || info.combined.includes('NOT_FOUND')) {
-    return {
-      status: 404,
-      message:
-        'ไม่พบโมเดล Gemini ที่ระบุสำหรับ API Key นี้ (404 NOT_FOUND) — กรุณาตรวจสอบค่า GEMINI_API_KEY หรือกำหนดตัวแปร GEMINI_MODEL ให้ตรงกับโมเดลที่บัญชีรองรับ'
-    };
-  }
+  const candidateModels = Array.from(
+    new Set([customModel, ...defaultModels].filter(Boolean))
+  );
 
   return {
-    status: info.code >= 400 && info.code < 600 ? info.code : 500,
-    message: `ไม่สามารถอ่านข้อมูลใบ PO ด้วย OCR ได้: ${info.message || 'โปรดลองใหม่อีกครั้ง'}`
+    apiKey,
+    keyType,
+    useVertexAi,
+    mode,
+    endpoint,
+    candidateModels
   };
 };
 
-export async function parsePoWithGemini({
-  fileDataBase64,
-  mimeType,
-  rawText,
-  catalog = [],
-  apiKey
-}) {
-  const resolvedApiKey = cleanEnv(apiKey) || readServerEnv('GEMINI_API_KEY');
-  if (!resolvedApiKey) {
-    const err = new Error(
-      'ยังไม่ได้ตั้งค่า GEMINI_API_KEY ในระบบ กรุณาเพิ่มตัวแปร GEMINI_API_KEY ใน Netlify Environment Variables (เปิดสิทธิ์ Functions) หรือ AI Studio Settings > Secrets แล้วลองใหม่อีกครั้ง'
-    );
-    err.statusCode = 400;
-    err.isUserError = true;
-    throw err;
-  }
-
-  if (!fileDataBase64 && (!rawText || !String(rawText).trim())) {
-    const err = new Error('กรุณาอัปโหลดไฟล์ภาพ/PDF ใบสั่งซื้อ (PO) หรือวางข้อความจากใบ PO');
-    err.statusCode = 400;
-    err.isUserError = true;
-    throw err;
-  }
-
-  const useVertexAi =
-    resolvedApiKey.startsWith('AQ.') ||
-    readServerEnv('GOOGLE_GENAI_USE_VERTEXAI').toLowerCase() === 'true';
-
-  const ai = new GoogleGenAI({
-    apiKey: resolvedApiKey,
+const createGeminiClient = ({ apiKey, useVertexAi }) =>
+  new GoogleGenAI({
+    apiKey,
     ...(useVertexAi ? { vertexai: true } : {}),
     httpOptions: {
       headers: {
@@ -117,7 +61,275 @@ export async function parsePoWithGemini({
     }
   });
 
-  const modelName = readServerEnv('GEMINI_MODEL') || 'gemini-4-hydrogen';
+const extractGeminiErrorInfo = (error) => {
+  const rawMessage = error instanceof Error ? error.message : String(error || '');
+  let code = Number(error?.status || error?.statusCode || 0);
+  let statusText = '';
+  let message = rawMessage;
+  let reason = '';
+  let service = '';
+
+  const parsePayload = (str) => {
+    const parsed = JSON.parse(str);
+    if (parsed?.error) {
+      code = Number(parsed.error.code || code);
+      statusText = String(parsed.error.status || statusText);
+      message = String(parsed.error.message || message);
+      const details = Array.isArray(parsed.error.details) ? parsed.error.details : [];
+      for (const detail of details) {
+        if (detail?.reason && !reason) reason = String(detail.reason);
+        if (detail?.metadata?.service && !service) service = String(detail.metadata.service);
+      }
+    }
+  };
+
+  try {
+    parsePayload(rawMessage);
+  } catch {
+    const jsonStart = rawMessage.indexOf('{');
+    if (jsonStart >= 0) {
+      try {
+        parsePayload(rawMessage.slice(jsonStart));
+      } catch {
+        // Keep raw message as plain text
+      }
+    }
+  }
+
+  const combined = `${code} ${statusText} ${reason} ${service} ${message} ${rawMessage}`.toUpperCase();
+  return { code, statusText, reason, service, message, rawMessage, combined };
+};
+
+export const formatGeminiOcrError = (error, context = {}) => {
+  const diagnostics = {
+    httpStatus: Number(error?.statusCode || error?.status || 0) || undefined,
+    googleStatus: undefined,
+    reason: undefined,
+    service: undefined,
+    keyType: context.keyType || error?.ocrContext?.keyType || 'unknown',
+    mode: context.mode || error?.ocrContext?.mode || 'gemini-developer-api',
+    endpoint: context.endpoint || error?.ocrContext?.endpoint || '',
+    attemptedModels: context.attemptedModels || error?.ocrContext?.attemptedModels || [],
+    rawMessage: ''
+  };
+
+  if (error?.statusCode === 400 && error?.isUserError) {
+    return { status: 400, message: error.message, diagnostics };
+  }
+
+  const info = extractGeminiErrorInfo(error);
+  diagnostics.httpStatus = info.code || diagnostics.httpStatus || 500;
+  diagnostics.googleStatus = info.statusText || undefined;
+  diagnostics.reason = info.reason || undefined;
+  diagnostics.service = info.service || undefined;
+  diagnostics.rawMessage = info.message || info.rawMessage;
+
+  const isPermissionDenied =
+    info.code === 403 ||
+    info.combined.includes('PERMISSION_DENIED') ||
+    info.combined.includes('ACCESS_DENIED');
+
+  if (isPermissionDenied) {
+    if (diagnostics.keyType === 'vertex-aq') {
+      return {
+        status: 403,
+        message:
+          'คีย์ Vertex AI Express (AQ.) ใน GEMINI_API_KEY ไม่ได้รับอนุญาตให้เรียกใช้งาน (403 PERMISSION_DENIED) — กรุณาตรวจสอบว่า Vertex AI Express Mode ยังไม่หมดอายุ/ไม่ถูกจำกัดสิทธิ์ หรือสร้าง Gemini API Key แบบมาตรฐาน (ขึ้นต้นด้วย AIza...) จาก Google AI Studio (aistudio.google.com/apikey) แล้วอัปเดตใน Netlify Environment Variables > GEMINI_API_KEY (เปิดสิทธิ์ Functions) จากนั้นสั่ง Deploy ใหม่',
+        diagnostics
+      };
+    }
+
+    return {
+      status: 403,
+      message:
+        'API Key ในตัวแปร GEMINI_API_KEY ไม่มีสิทธิ์ใช้งานบริการ Gemini API (403 PERMISSION_DENIED) — กรุณาตรวจสอบว่าไม่ใช่ Firebase Web API Key, ไม่ได้เปิด HTTP Referrer restriction และเปิดใช้งาน Generative Language API แล้ว หรือสร้างคีย์ใหม่จาก Google AI Studio (aistudio.google.com/apikey) แล้วอัปเดตใน Netlify Environment Variables > GEMINI_API_KEY (เปิดสิทธิ์ Functions)',
+      diagnostics
+    };
+  }
+
+  if (
+    info.code === 400 &&
+    (info.combined.includes('API_KEY_INVALID') || info.combined.includes('API KEY NOT VALID'))
+  ) {
+    return {
+      status: 400,
+      message:
+        'ค่า GEMINI_API_KEY ไม่ถูกต้อง (API_KEY_INVALID) — กรุณาตรวจสอบคีย์ใน Netlify Environment Variables หรือ AI Studio Settings > Secrets ว่าคัดลอกมาครบถ้วนไม่มีช่องว่างเกิน',
+      diagnostics
+    };
+  }
+
+  if (info.code === 429 || info.combined.includes('RESOURCE_EXHAUSTED')) {
+    return {
+      status: 429,
+      message:
+        'โควต้าการใช้งาน Gemini API เต็มชั่วคราว (429 RESOURCE_EXHAUSTED) — กรุณารอสักครู่แล้วลองใหม่ หรือตรวจสอบโควต้า/Billing ของ API Key',
+      diagnostics
+    };
+  }
+
+  if (info.code === 404 || info.combined.includes('NOT_FOUND')) {
+    return {
+      status: 404,
+      message:
+        'ไม่พบโมเดลที่ระบุสำหรับบัญชี/คีย์นี้ (404 NOT_FOUND) — กรุณาตรวจสอบรายละเอียดโมเดลด้านล่าง หรือกำหนดตัวแปร GEMINI_MODEL ใน Netlify ให้ตรงกับโมเดลที่บัญชีรองรับ',
+      diagnostics
+    };
+  }
+
+  return {
+    status: info.code >= 400 && info.code < 600 ? info.code : 500,
+    message: `ไม่สามารถอ่านข้อมูลใบ PO ด้วย OCR ได้: ${info.message || 'โปรดลองใหม่อีกครั้ง'}`,
+    diagnostics
+  };
+};
+
+async function runWithModelFallback(ctx, buildRequest) {
+  const ai = createGeminiClient(ctx);
+  const attemptedModels = [];
+  let lastError = null;
+
+  for (let i = 0; i < ctx.candidateModels.length; i += 1) {
+    const modelName = ctx.candidateModels[i];
+    attemptedModels.push(modelName);
+    const hasMoreModels = i < ctx.candidateModels.length - 1;
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const response = await ai.models.generateContent(buildRequest(modelName));
+        return { response, modelName, attemptedModels };
+      } catch (err) {
+        lastError = err;
+        const info = extractGeminiErrorInfo(err);
+        const isTransient = info.code === 503 || info.combined.includes('UNAVAILABLE');
+        if (isTransient && attempt === 0) {
+          await sleep(800);
+          continue;
+        }
+        const canFallbackModel =
+          hasMoreModels &&
+          (info.code === 403 ||
+            info.code === 404 ||
+            info.combined.includes('NOT_FOUND') ||
+            info.combined.includes('PERMISSION_DENIED'));
+        if (canFallbackModel) {
+          break;
+        }
+        err.ocrContext = {
+          keyType: ctx.keyType,
+          mode: ctx.mode,
+          endpoint: ctx.endpoint,
+          attemptedModels
+        };
+        throw err;
+      }
+    }
+  }
+
+  const finalErr = lastError || new Error('ไม่ได้รับการตอบกลับจาก Gemini API');
+  finalErr.ocrContext = {
+    keyType: ctx.keyType,
+    mode: ctx.mode,
+    endpoint: ctx.endpoint,
+    attemptedModels
+  };
+  throw finalErr;
+}
+
+export async function verifyGeminiOcrConnection({ apiKey } = {}) {
+  const ctx = resolveGeminiRuntimeContext(apiKey);
+  if (!ctx.apiKey) {
+    return {
+      ok: false,
+      keyConfigured: false,
+      keyType: 'missing',
+      mode: ctx.mode,
+      endpoint: ctx.endpoint,
+      model: null,
+      message:
+        'ยังไม่พบตัวแปร GEMINI_API_KEY บนเซิร์ฟเวอร์ — กรุณาเพิ่ม GEMINI_API_KEY ใน Netlify Environment Variables (เปิดสิทธิ์ Functions) แล้วสั่ง Deploy ใหม่',
+      diagnostics: {
+        httpStatus: 400,
+        keyType: 'missing',
+        mode: ctx.mode,
+        endpoint: ctx.endpoint,
+        attemptedModels: []
+      }
+    };
+  }
+
+  try {
+    const { modelName, attemptedModels } = await runWithModelFallback(ctx, (model) => ({
+      model,
+      contents: 'Reply with OK'
+    }));
+
+    return {
+      ok: true,
+      keyConfigured: true,
+      keyType: ctx.keyType,
+      mode: ctx.mode,
+      endpoint: ctx.endpoint,
+      model: modelName,
+      attemptedModels,
+      message: `เชื่อมต่อระบบ OCR สำเร็จ พร้อมใช้งาน (${ctx.keyType === 'vertex-aq' ? 'Vertex AI Express (AQ.)' : 'Gemini API'} • ${modelName})`
+    };
+  } catch (error) {
+    const formatted = formatGeminiOcrError(error, {
+      keyType: ctx.keyType,
+      mode: ctx.mode,
+      endpoint: ctx.endpoint,
+      attemptedModels: error?.ocrContext?.attemptedModels || ctx.candidateModels
+    });
+
+    return {
+      ok: false,
+      keyConfigured: true,
+      keyType: ctx.keyType,
+      mode: ctx.mode,
+      endpoint: ctx.endpoint,
+      model: null,
+      message: formatted.message,
+      diagnostics: formatted.diagnostics
+    };
+  }
+}
+
+export async function parsePoWithGemini({
+  fileDataBase64,
+  mimeType,
+  rawText,
+  catalog = [],
+  apiKey
+}) {
+  const ctx = resolveGeminiRuntimeContext(apiKey);
+  if (!ctx.apiKey) {
+    const err = new Error(
+      'ยังไม่ได้ตั้งค่า GEMINI_API_KEY ในระบบ กรุณาเพิ่มตัวแปร GEMINI_API_KEY ใน Netlify Environment Variables (เปิดสิทธิ์ Functions) หรือ AI Studio Settings > Secrets แล้วลองใหม่อีกครั้ง'
+    );
+    err.statusCode = 400;
+    err.isUserError = true;
+    err.ocrContext = {
+      keyType: 'missing',
+      mode: ctx.mode,
+      endpoint: ctx.endpoint,
+      attemptedModels: []
+    };
+    throw err;
+  }
+
+  if (!fileDataBase64 && (!rawText || !String(rawText).trim())) {
+    const err = new Error('กรุณาอัปโหลดไฟล์ภาพ/PDF ใบสั่งซื้อ (PO) หรือวางข้อความจากใบ PO');
+    err.statusCode = 400;
+    err.isUserError = true;
+    err.ocrContext = {
+      keyType: ctx.keyType,
+      mode: ctx.mode,
+      endpoint: ctx.endpoint,
+      attemptedModels: []
+    };
+    throw err;
+  }
 
   const safeCatalog = Array.isArray(catalog) ? catalog : [];
   const catalogHint =
@@ -148,8 +360,8 @@ export async function parsePoWithGemini({
   }
   parts.push({ text: promptText });
 
-  const requestPayload = {
-    model: modelName,
+  const { response, modelName } = await runWithModelFallback(ctx, (model) => ({
+    model,
     contents: { parts },
     config: {
       responseMimeType: 'application/json',
@@ -181,29 +393,7 @@ export async function parsePoWithGemini({
         }
       }
     }
-  };
-
-  let response;
-  let lastError;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      response = await ai.models.generateContent(requestPayload);
-      break;
-    } catch (err) {
-      lastError = err;
-      const info = extractGeminiErrorInfo(err);
-      const isTransient = info.code === 503 || info.combined.includes('UNAVAILABLE');
-      if (isTransient && attempt === 0) {
-        await sleep(800);
-        continue;
-      }
-      throw err;
-    }
-  }
-
-  if (!response) {
-    throw lastError || new Error('ไม่ได้รับการตอบกลับจาก Gemini API');
-  }
+  }));
 
   const parsed = JSON.parse((response.text ?? '{}').trim());
   const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
@@ -238,15 +428,23 @@ export async function parsePoWithGemini({
   });
 
   return {
-    poNumber: String(parsed.poNumber || ''),
-    poDate: String(parsed.poDate || ''),
-    customerName: String(parsed.customerName || ''),
-    recipientName: String(parsed.recipientName || ''),
-    customerPhone: String(parsed.customerPhone || ''),
-    customerTaxId: String(parsed.customerTaxId || ''),
-    customerAddress: String(parsed.customerAddress || ''),
-    notes: String(parsed.notes || ''),
-    items: matchedItems
+    poData: {
+      poNumber: String(parsed.poNumber || ''),
+      poDate: String(parsed.poDate || ''),
+      customerName: String(parsed.customerName || ''),
+      recipientName: String(parsed.recipientName || ''),
+      customerPhone: String(parsed.customerPhone || ''),
+      customerTaxId: String(parsed.customerTaxId || ''),
+      customerAddress: String(parsed.customerAddress || ''),
+      notes: String(parsed.notes || ''),
+      items: matchedItems
+    },
+    meta: {
+      keyType: ctx.keyType,
+      mode: ctx.mode,
+      endpoint: ctx.endpoint,
+      model: modelName
+    }
   };
 }
 
@@ -260,10 +458,18 @@ export default async (request) => {
     return new Response(null, { status: 204, headers });
   }
 
+  if (request.method === 'GET') {
+    const result = await verifyGeminiOcrConnection();
+    return new Response(JSON.stringify(result), {
+      status: 200,
+      headers
+    });
+  }
+
   if (request.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'Method Not Allowed' }), {
       status: 405,
-      headers: { ...headers, Allow: 'POST, OPTIONS' }
+      headers: { ...headers, Allow: 'GET, POST, OPTIONS' }
     });
   }
 
@@ -273,29 +479,37 @@ export default async (request) => {
       body = await request.json();
     } catch {
       return new Response(
-        JSON.stringify({ error: 'รูปแบบข้อมูลที่ส่งมาไม่ถูกต้อง หรือไฟล์มีขนาดใหญ่เกินไป (แนะนำไม่เกิน 4 MB)' }),
+        JSON.stringify({
+          error: 'รูปแบบข้อมูลที่ส่งมาไม่ถูกต้อง หรือไฟล์มีขนาดใหญ่เกินไป (แนะนำไม่เกิน 4 MB)'
+        }),
         { status: 400, headers }
       );
     }
 
     const { fileDataBase64, mimeType, rawText, products } = body || {};
-    const poData = await parsePoWithGemini({
+    const { poData, meta } = await parsePoWithGemini({
       fileDataBase64,
       mimeType,
       rawText,
       catalog: products
     });
 
-    return new Response(JSON.stringify({ success: true, poData }), {
+    return new Response(JSON.stringify({ success: true, poData, meta }), {
       status: 200,
       headers
     });
   } catch (error) {
     console.error('Netlify PO OCR Error:', error);
     const formatted = formatGeminiOcrError(error);
-    return new Response(JSON.stringify({ error: formatted.message }), {
-      status: formatted.status,
-      headers
-    });
+    return new Response(
+      JSON.stringify({
+        error: formatted.message,
+        diagnostics: formatted.diagnostics
+      }),
+      {
+        status: formatted.status,
+        headers
+      }
+    );
   }
 };

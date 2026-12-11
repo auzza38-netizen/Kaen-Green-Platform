@@ -10,8 +10,47 @@ import {
   CheckCircle2,
   Plus,
   Trash2,
-  ArrowRight
+  ArrowRight,
+  ShieldCheck,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
+
+interface OcrDiagnostics {
+  httpStatus?: number;
+  googleStatus?: string;
+  reason?: string;
+  service?: string;
+  keyType?: 'vertex-aq' | 'aistudio-aiza' | 'unknown' | 'missing';
+  mode?: string;
+  endpoint?: string;
+  attemptedModels?: string[];
+  rawMessage?: string;
+}
+
+interface OcrDiagnosticResult {
+  ok: boolean;
+  keyConfigured: boolean;
+  keyType?: 'vertex-aq' | 'aistudio-aiza' | 'unknown' | 'missing';
+  mode?: string;
+  endpoint?: string;
+  model?: string | null;
+  message: string;
+  diagnostics?: OcrDiagnostics;
+}
+
+const formatKeyTypeLabel = (keyType?: string): string => {
+  switch (keyType) {
+    case 'vertex-aq':
+      return 'Vertex AI Express Key (AQ.)';
+    case 'aistudio-aiza':
+      return 'Gemini Developer API Key (AIza)';
+    case 'missing':
+      return 'ยังไม่พบคีย์ GEMINI_API_KEY';
+    default:
+      return 'ไม่ทราบรูปแบบคีย์';
+  }
+};
 
 interface PoOcrModalProps {
   isOpen: boolean;
@@ -32,7 +71,11 @@ export const PoOcrModal: React.FC<PoOcrModalProps> = ({
   const [mimeType, setMimeType] = useState<string>('');
   const [rawText, setRawText] = useState<string>('');
   const [isScanning, setIsScanning] = useState<boolean>(false);
+  const [isCheckingConnection, setIsCheckingConnection] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [errorDiagnostics, setErrorDiagnostics] = useState<OcrDiagnostics | null>(null);
+  const [diagnosticResult, setDiagnosticResult] = useState<OcrDiagnosticResult | null>(null);
+  const [showTechDetails, setShowTechDetails] = useState<boolean>(false);
   const [parsedPo, setParsedPo] = useState<ParsedPoOcrResult | null>(null);
 
   if (!isOpen) return null;
@@ -61,14 +104,64 @@ export const PoOcrModal: React.FC<PoOcrModalProps> = ({
     reader.readAsDataURL(file);
   };
 
+  const handleVerifyConnection = async () => {
+    setIsCheckingConnection(true);
+    setDiagnosticResult(null);
+    setErrorMsg('');
+    setErrorDiagnostics(null);
+    setShowTechDetails(false);
+
+    try {
+      const res = await fetch('/api/ocr/po?verify=1', {
+        method: 'GET',
+        cache: 'no-store'
+      });
+      const rawBody = await res.text();
+      let data: OcrDiagnosticResult | null = null;
+      try {
+        data = rawBody ? (JSON.parse(rawBody) as OcrDiagnosticResult) : null;
+      } catch {
+        const trimmed = rawBody.trim().toLowerCase();
+        setDiagnosticResult({
+          ok: false,
+          keyConfigured: false,
+          keyType: 'missing',
+          message:
+            trimmed.startsWith('<!doctype') || trimmed.startsWith('<html')
+              ? 'ปลายทางตรวจสอบ OCR (/api/ocr/po) ยังไม่พร้อมใช้งานบนเซิร์ฟเวอร์นี้ — กรุณา Deploy โค้ดล่าสุดขึ้น Netlify'
+              : `ไม่สามารถอ่านผลตรวจสอบการเชื่อมต่อได้ (HTTP ${res.status})`
+        });
+        return;
+      }
+
+      if (data) {
+        setDiagnosticResult(data);
+        if (!data.ok && data.diagnostics) {
+          setShowTechDetails(true);
+        }
+      }
+    } catch (err: any) {
+      setDiagnosticResult({
+        ok: false,
+        keyConfigured: false,
+        message: err?.message || 'ไม่สามารถเชื่อมต่อปลายทางตรวจสอบ OCR ได้'
+      });
+    } finally {
+      setIsCheckingConnection(false);
+    }
+  };
+
   const handleRunOcr = async () => {
     if (!fileBase64 && !rawText.trim()) {
       setErrorMsg('กรุณาอัปโหลดรูปภาพ/PDF ใบสั่งซื้อ (PO) หรือวางข้อความจากใบ PO ก่อนกดอ่านข้อมูล');
+      setErrorDiagnostics(null);
       return;
     }
 
     setIsScanning(true);
     setErrorMsg('');
+    setErrorDiagnostics(null);
+    setDiagnosticResult(null);
     try {
       const res = await fetch('/api/ocr/po', {
         method: 'POST',
@@ -110,6 +203,7 @@ export const PoOcrModal: React.FC<PoOcrModalProps> = ({
 
       if (!res.ok || !data?.poData) {
         setErrorMsg(data?.error || 'ไม่สามารถอ่านข้อมูลใบ PO ได้ กรุณาตรวจสอบไฟล์และลองใหม่อีกครั้ง');
+        setErrorDiagnostics(data?.diagnostics || null);
         return;
       }
 
@@ -199,18 +293,125 @@ export const PoOcrModal: React.FC<PoOcrModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-[#8B5E34] hover:text-[#23311D] hover:bg-[#F7F5EF]"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={isCheckingConnection || isScanning}
+              onClick={handleVerifyConnection}
+              className="px-3 py-1.5 rounded-xl bg-[#FAF8F3] hover:bg-[#F0ECE0] border border-[#E6E2D6] text-[#263E1A] font-medium flex items-center gap-1.5 transition-colors disabled:opacity-60"
+            >
+              {isCheckingConnection ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#5A8F3E]" />
+              ) : (
+                <ShieldCheck className="w-3.5 h-3.5 text-[#5A8F3E]" />
+              )}
+              <span>{isCheckingConnection ? 'กำลังตรวจสอบ...' : 'ตรวจสอบการเชื่อมต่อ OCR'}</span>
+            </button>
+            <button
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-[#8B5E34] hover:text-[#23311D] hover:bg-[#F7F5EF]"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
+        {diagnosticResult && (
+          <div
+            className={`p-3 rounded-xl border space-y-2 ${
+              diagnosticResult.ok
+                ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]'
+                : 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              {diagnosticResult.ok ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#16A34A]" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              )}
+              <div className="flex-1 space-y-1">
+                <p className="font-medium leading-relaxed">{diagnosticResult.message}</p>
+                {diagnosticResult.ok && (
+                  <p className="text-[11px] opacity-90">
+                    ประเภทคีย์: {formatKeyTypeLabel(diagnosticResult.keyType)} • Endpoint: {diagnosticResult.endpoint} • โมเดล: {diagnosticResult.model}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {!diagnosticResult.ok && diagnosticResult.diagnostics && (
+              <div className="pl-6">
+                <button
+                  type="button"
+                  onClick={() => setShowTechDetails(prev => !prev)}
+                  className="text-[11px] font-semibold underline flex items-center gap-1"
+                >
+                  {showTechDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  <span>{showTechDetails ? 'ซ่อนรายละเอียดทางเทคนิค' : 'ดูรายละเอียดทางเทคนิค'}</span>
+                </button>
+                {showTechDetails && (
+                  <div className="mt-2 p-2.5 rounded-lg bg-white/80 border border-[#FECACA] text-[11px] text-[#7F1D1D] space-y-1 font-mono break-words">
+                    <div>Key Type: {formatKeyTypeLabel(diagnosticResult.diagnostics.keyType)}</div>
+                    {diagnosticResult.diagnostics.endpoint && (
+                      <div>Endpoint: {diagnosticResult.diagnostics.endpoint}</div>
+                    )}
+                    {diagnosticResult.diagnostics.attemptedModels &&
+                      diagnosticResult.diagnostics.attemptedModels.length > 0 && (
+                        <div>Models: {diagnosticResult.diagnostics.attemptedModels.join(' -> ')}</div>
+                      )}
+                    <div>
+                      Status: HTTP {diagnosticResult.diagnostics.httpStatus || '-'}
+                      {diagnosticResult.diagnostics.googleStatus ? ` (${diagnosticResult.diagnostics.googleStatus})` : ''}
+                      {diagnosticResult.diagnostics.reason ? ` • ${diagnosticResult.diagnostics.reason}` : ''}
+                    </div>
+                    {diagnosticResult.diagnostics.service && (
+                      <div>Service: {diagnosticResult.diagnostics.service}</div>
+                    )}
+                    {diagnosticResult.diagnostics.rawMessage && (
+                      <div>Detail: {diagnosticResult.diagnostics.rawMessage}</div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {errorMsg && (
-          <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] rounded-xl flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{errorMsg}</span>
+          <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] rounded-xl space-y-2">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span className="leading-relaxed">{errorMsg}</span>
+            </div>
+            {errorDiagnostics && (
+              <div className="pl-6">
+                <button
+                  type="button"
+                  onClick={() => setShowTechDetails(prev => !prev)}
+                  className="text-[11px] font-semibold underline flex items-center gap-1"
+                >
+                  {showTechDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  <span>{showTechDetails ? 'ซ่อนรายละเอียดทางเทคนิค' : 'ดูรายละเอียดทางเทคนิค (Endpoint / โมเดล / รหัสจาก Google)'}</span>
+                </button>
+                {showTechDetails && (
+                  <div className="mt-2 p-2.5 rounded-lg bg-white/80 border border-[#FECACA] text-[11px] text-[#7F1D1D] space-y-1 font-mono break-words">
+                    <div>Key Type: {formatKeyTypeLabel(errorDiagnostics.keyType)}</div>
+                    {errorDiagnostics.endpoint && <div>Endpoint: {errorDiagnostics.endpoint}</div>}
+                    {errorDiagnostics.attemptedModels && errorDiagnostics.attemptedModels.length > 0 && (
+                      <div>Models: {errorDiagnostics.attemptedModels.join(' -> ')}</div>
+                    )}
+                    <div>
+                      Status: HTTP {errorDiagnostics.httpStatus || '-'}
+                      {errorDiagnostics.googleStatus ? ` (${errorDiagnostics.googleStatus})` : ''}
+                      {errorDiagnostics.reason ? ` • ${errorDiagnostics.reason}` : ''}
+                    </div>
+                    {errorDiagnostics.service && <div>Service: {errorDiagnostics.service}</div>}
+                    {errorDiagnostics.rawMessage && <div>Detail: {errorDiagnostics.rawMessage}</div>}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
