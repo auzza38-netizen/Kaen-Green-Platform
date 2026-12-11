@@ -21,7 +21,7 @@ interface OcrDiagnostics {
   googleStatus?: string;
   reason?: string;
   service?: string;
-  keyType?: 'vertex-aq' | 'aistudio-aiza' | 'unknown' | 'missing';
+  keyType?: 'google-aq' | 'vertex-aq' | 'aistudio-aiza' | 'unknown' | 'missing';
   mode?: string;
   endpoint?: string;
   attemptedModels?: string[];
@@ -31,7 +31,7 @@ interface OcrDiagnostics {
 interface OcrDiagnosticResult {
   ok: boolean;
   keyConfigured: boolean;
-  keyType?: 'vertex-aq' | 'aistudio-aiza' | 'unknown' | 'missing';
+  keyType?: 'google-aq' | 'vertex-aq' | 'aistudio-aiza' | 'unknown' | 'missing';
   mode?: string;
   endpoint?: string;
   model?: string | null;
@@ -41,6 +41,8 @@ interface OcrDiagnosticResult {
 
 const formatKeyTypeLabel = (keyType?: string): string => {
   switch (keyType) {
+    case 'google-aq':
+      return 'Google AI Studio Auth Key (AQ.)';
     case 'vertex-aq':
       return 'Vertex AI Express Key (AQ.)';
     case 'aistudio-aiza':
@@ -51,6 +53,55 @@ const formatKeyTypeLabel = (keyType?: string): string => {
       return 'ไม่ทราบรูปแบบคีย์';
   }
 };
+
+const MAX_PDF_BYTES = 4.2 * 1024 * 1024;
+const IMAGE_COMPRESS_THRESHOLD_BYTES = 1.5 * 1024 * 1024;
+const MAX_IMAGE_INPUT_BYTES = 20 * 1024 * 1024;
+
+const formatFileSize = (bytes: number): string => {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+};
+
+const readFileAsDataUrl = (file: File): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = ev => resolve(String(ev.target?.result || ''));
+    reader.onerror = () => reject(new Error('ไม่สามารถอ่านไฟล์ที่เลือกได้'));
+    reader.readAsDataURL(file);
+  });
+
+const optimizePoImageDataUrl = (
+  dataUrl: string,
+  maxDimension = 2200,
+  quality = 0.88
+): Promise<{ dataUrl: string; mimeType: string; approxBytes: number }> =>
+  new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, maxDimension / Math.max(img.width, img.height));
+      const targetW = Math.max(1, Math.round(img.width * scale));
+      const targetH = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('ไม่สามารถประมวลผลภาพในเบราว์เซอร์ได้'));
+        return;
+      }
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      const outDataUrl = canvas.toDataURL('image/jpeg', quality);
+      const base64Part = outDataUrl.split(',')[1] || '';
+      const approxBytes = Math.round((base64Part.length * 3) / 4);
+      resolve({ dataUrl: outDataUrl, mimeType: 'image/jpeg', approxBytes });
+    };
+    img.onerror = () => reject(new Error('ไม่สามารถโหลดไฟล์รูปภาพเพื่อปรับขนาดได้'));
+    img.src = dataUrl;
+  });
 
 interface PoOcrModalProps {
   isOpen: boolean;
@@ -67,6 +118,9 @@ export const PoOcrModal: React.FC<PoOcrModalProps> = ({
 }) => {
   const [filePreview, setFilePreview] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string>('');
+  const [fileSizeLabel, setFileSizeLabel] = useState<string>('');
+  const [wasCompressed, setWasCompressed] = useState<boolean>(false);
+  const [isPreparingFile, setIsPreparingFile] = useState<boolean>(false);
   const [fileBase64, setFileBase64] = useState<string>('');
   const [mimeType, setMimeType] = useState<string>('');
   const [rawText, setRawText] = useState<string>('');
@@ -76,32 +130,63 @@ export const PoOcrModal: React.FC<PoOcrModalProps> = ({
   const [errorDiagnostics, setErrorDiagnostics] = useState<OcrDiagnostics | null>(null);
   const [diagnosticResult, setDiagnosticResult] = useState<OcrDiagnosticResult | null>(null);
   const [showTechDetails, setShowTechDetails] = useState<boolean>(false);
+  const [ocrModelUsed, setOcrModelUsed] = useState<string>('');
   const [parsedPo, setParsedPo] = useState<ParsedPoOcrResult | null>(null);
 
   if (!isOpen) return null;
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 4.5 * 1024 * 1024) {
-      setErrorMsg('ไฟล์มีขนาดใหญ่เกิน 4.5 MB กรุณาย่อขนาดไฟล์ภาพหรือ PDF ก่อนอัปโหลด');
+
+    const lowerName = file.name.toLowerCase();
+    const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
+    const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp)$/.test(lowerName);
+
+    if (!isPdf && !isImage) {
+      setErrorMsg('รองรับเฉพาะไฟล์รูปภาพ (PNG, JPG, WebP) หรือไฟล์ PDF เท่านั้น');
       return;
     }
-    setErrorMsg('');
-    setFileName(file.name);
-    setMimeType(file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png'));
 
-    const reader = new FileReader();
-    reader.onload = ev => {
-      const result = String(ev.target?.result || '');
-      setFileBase64(result);
-      if (file.type.startsWith('image/')) {
-        setFilePreview(result);
+    if (isPdf && file.size > MAX_PDF_BYTES) {
+      setErrorMsg(
+        `ไฟล์ PDF มีขนาด ${formatFileSize(file.size)} เกินขีดจำกัด 4.2 MB ของเซิร์ฟเวอร์ กรุณาย่อขนาด PDF หรือแปลงเป็นภาพแล้วอัปโหลดใหม่`
+      );
+      return;
+    }
+
+    if (isImage && file.size > MAX_IMAGE_INPUT_BYTES) {
+      setErrorMsg('ไฟล์ภาพมีขนาดใหญ่เกิน 20 MB กรุณาเลือกไฟล์ขนาดเล็กลง');
+      return;
+    }
+
+    setIsPreparingFile(true);
+    setErrorMsg('');
+    setErrorDiagnostics(null);
+    setWasCompressed(false);
+
+    try {
+      const rawDataUrl = await readFileAsDataUrl(file);
+      if (isImage && file.size > IMAGE_COMPRESS_THRESHOLD_BYTES) {
+        const optimized = await optimizePoImageDataUrl(rawDataUrl, 2200, 0.88);
+        setFileName(file.name);
+        setFileSizeLabel(`${formatFileSize(file.size)} -> ${formatFileSize(optimized.approxBytes)}`);
+        setWasCompressed(true);
+        setMimeType(optimized.mimeType);
+        setFileBase64(optimized.dataUrl);
+        setFilePreview(optimized.dataUrl);
       } else {
-        setFilePreview(null);
+        setFileName(file.name);
+        setFileSizeLabel(formatFileSize(file.size));
+        setMimeType(isPdf ? 'application/pdf' : file.type || 'image/png');
+        setFileBase64(rawDataUrl);
+        setFilePreview(isImage ? rawDataUrl : null);
       }
-    };
-    reader.readAsDataURL(file);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'ไม่สามารถเตรียมไฟล์ใบ PO ได้ กรุณาลองเลือกไฟล์ใหม่');
+    } finally {
+      setIsPreparingFile(false);
+    }
   };
 
   const handleVerifyConnection = async () => {
@@ -204,9 +289,13 @@ export const PoOcrModal: React.FC<PoOcrModalProps> = ({
       if (!res.ok || !data?.poData) {
         setErrorMsg(data?.error || 'ไม่สามารถอ่านข้อมูลใบ PO ได้ กรุณาตรวจสอบไฟล์และลองใหม่อีกครั้ง');
         setErrorDiagnostics(data?.diagnostics || null);
+        if (data?.diagnostics?.reason === 'API_KEY_SERVICE_BLOCKED') {
+          setShowTechDetails(true);
+        }
         return;
       }
 
+      setOcrModelUsed(data?.meta?.model || '');
       setParsedPo(data.poData as ParsedPoOcrResult);
     } catch (err: any) {
       setErrorMsg(err?.message || 'เกิดข้อผิดพลาดในการเชื่อมต่อระบบ OCR');
@@ -425,7 +514,9 @@ export const PoOcrModal: React.FC<PoOcrModalProps> = ({
                 {fileName ? `ไฟล์ที่เลือก: ${fileName}` : 'คลิกเพื่อเลือกไฟล์ใบ PO (PNG, JPG, WebP, PDF)'}
               </span>
               <span className="text-[11px] text-[#6B665B] mt-1">
-                รองรับเอกสารสั่งซื้อภาษาไทยและภาษาอังกฤษ
+                {isPreparingFile
+                  ? 'กำลังเตรียมไฟล์และปรับความคมชัด...'
+                  : 'รองรับเอกสารสั่งซื้อภาษาไทยและภาษาอังกฤษ (ภาพปรับขนาดอัตโนมัติ / PDF สูงสุด 4.2 MB)'}
               </span>
               <input
                 type="file"
@@ -435,6 +526,21 @@ export const PoOcrModal: React.FC<PoOcrModalProps> = ({
               />
             </label>
 
+            {fileName && (
+              <div className="p-2.5 bg-white rounded-xl border border-[#E6E2D6] flex items-center justify-between gap-2 text-[#263E1A]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <FileText className="w-4 h-4 text-[#5A8F3E] shrink-0" />
+                  <span className="truncate font-medium">{fileName}</span>
+                </div>
+                {fileSizeLabel && (
+                  <span className="text-[11px] font-mono text-[#6B665B] shrink-0">
+                    {fileSizeLabel}
+                    {wasCompressed ? ' • ปรับขนาดอัตโนมัติ' : ''}
+                  </span>
+                )}
+              </div>
+            )}
+
             {filePreview && (
               <div className="rounded-xl overflow-hidden border border-[#E6E2D6] bg-white max-h-48 flex items-center justify-center">
                 <img
@@ -442,12 +548,6 @@ export const PoOcrModal: React.FC<PoOcrModalProps> = ({
                   alt="ตัวอย่างใบ PO"
                   className="max-h-48 w-auto object-contain"
                 />
-              </div>
-            )}
-            {!filePreview && fileName && (
-              <div className="p-2.5 bg-white rounded-xl border border-[#E6E2D6] flex items-center gap-2 text-[#263E1A]">
-                <FileText className="w-4 h-4 text-[#5A8F3E]" />
-                <span className="truncate font-medium">{fileName}</span>
               </div>
             )}
           </div>
@@ -466,7 +566,7 @@ export const PoOcrModal: React.FC<PoOcrModalProps> = ({
 
             <button
               type="button"
-              disabled={isScanning}
+              disabled={isScanning || isPreparingFile}
               onClick={handleRunOcr}
               className="w-full py-2.5 px-4 bg-[#5A8F3E] hover:bg-[#436E2C] text-white rounded-xl font-semibold transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
             >
@@ -494,7 +594,7 @@ export const PoOcrModal: React.FC<PoOcrModalProps> = ({
                 <span>ตรวจสอบและแก้ไขข้อมูลที่อ่านได้จากใบ PO ก่อนสร้างใบส่งของ</span>
               </div>
               <span className="text-[11px] font-mono text-[#8B5E34]">
-                พบสินค้า {parsedPo.items.length} รายการ
+                พบสินค้า {parsedPo.items.length} รายการ{ocrModelUsed ? ` • ${ocrModelUsed}` : ''}
               </span>
             </div>
 

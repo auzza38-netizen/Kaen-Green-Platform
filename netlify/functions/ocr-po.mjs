@@ -16,16 +16,21 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export const detectGeminiKeyType = (apiKey) => {
   const cleaned = cleanEnv(apiKey);
   if (!cleaned) return 'missing';
-  if (cleaned.startsWith('AQ.')) return 'vertex-aq';
+  if (cleaned.startsWith('AQ.')) return 'google-aq';
   if (cleaned.startsWith('AIza')) return 'aistudio-aiza';
   return 'unknown';
 };
 
-export const resolveGeminiRuntimeContext = (overrideApiKey) => {
+export const resolveGeminiRuntimeContext = (overrideApiKey, forceVertexAi = false) => {
   const apiKey = cleanEnv(overrideApiKey) || readServerEnv('GEMINI_API_KEY');
   const keyType = detectGeminiKeyType(apiKey);
-  const explicitVertex = readServerEnv('GOOGLE_GENAI_USE_VERTEXAI').toLowerCase() === 'true';
-  const useVertexAi = keyType === 'vertex-aq' || explicitVertex;
+  const explicitVertex =
+    forceVertexAi || readServerEnv('GOOGLE_GENAI_USE_VERTEXAI').toLowerCase() === 'true';
+
+  // Google AI Studio now issues AQ. auth keys for generativelanguage.googleapis.com by default.
+  // Only route to Vertex AI (aiplatform.googleapis.com) if explicitly configured or as fallback
+  // when an AQ. key is service-blocked on generativelanguage.googleapis.com.
+  const useVertexAi = explicitVertex;
   const mode = useVertexAi ? 'vertexai' : 'gemini-developer-api';
   const endpoint = useVertexAi
     ? 'aiplatform.googleapis.com (Vertex AI Express)'
@@ -34,7 +39,7 @@ export const resolveGeminiRuntimeContext = (overrideApiKey) => {
   const customModel = readServerEnv('GEMINI_MODEL');
   const defaultModels = useVertexAi
     ? ['gemini-2.5-flash', 'gemini-2.5-flash-lite']
-    : ['gemini-4-hydrogen'];
+    : ['gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
 
   const candidateModels = Array.from(
     new Set([customModel, ...defaultModels].filter(Boolean))
@@ -100,6 +105,12 @@ const extractGeminiErrorInfo = (error) => {
   return { code, statusText, reason, service, message, rawMessage, combined };
 };
 
+const isKeyLevelBlock = (info) =>
+  info.combined.includes('API_KEY_SERVICE_BLOCKED') ||
+  info.combined.includes('API_KEY_HTTP_REFERRER_BLOCKED') ||
+  info.combined.includes('API_KEY_INVALID') ||
+  info.combined.includes('API KEY NOT VALID');
+
 export const formatGeminiOcrError = (error, context = {}) => {
   const diagnostics = {
     httpStatus: Number(error?.statusCode || error?.status || 0) || undefined,
@@ -124,25 +135,34 @@ export const formatGeminiOcrError = (error, context = {}) => {
   diagnostics.service = info.service || undefined;
   diagnostics.rawMessage = info.message || info.rawMessage;
 
+  if (info.combined.includes('API_KEY_SERVICE_BLOCKED')) {
+    return {
+      status: 403,
+      message:
+        'คีย์ใน GEMINI_API_KEY ถูกบล็อกสิทธิ์เรียกใช้บริการที่ฝั่ง Google Cloud (API_KEY_SERVICE_BLOCKED) — กรุณาสร้างคีย์ใหม่จาก Google AI Studio (aistudio.google.com/api-keys) โดยไม่จำกัดบริการ แล้วนำไปใส่ใน Netlify > Environment variables > GEMINI_API_KEY (เปิดสิทธิ์ Functions) และสั่ง Clear cache and deploy site',
+      diagnostics
+    };
+  }
+
+  if (info.combined.includes('API_KEY_HTTP_REFERRER_BLOCKED')) {
+    return {
+      status: 403,
+      message:
+        'คีย์ GEMINI_API_KEY ติดข้อจำกัด Website / HTTP Referrer ซึ่งจะบล็อกการเรียกจาก Netlify Functions — กรุณาปิด HTTP Referrer restriction บนคีย์นี้ หรือสร้างคีย์ใหม่จาก aistudio.google.com/api-keys แล้วอัปเดตบน Netlify และสั่ง Deploy ใหม่',
+      diagnostics
+    };
+  }
+
   const isPermissionDenied =
     info.code === 403 ||
     info.combined.includes('PERMISSION_DENIED') ||
     info.combined.includes('ACCESS_DENIED');
 
   if (isPermissionDenied) {
-    if (diagnostics.keyType === 'vertex-aq') {
-      return {
-        status: 403,
-        message:
-          'คีย์ Vertex AI Express (AQ.) ใน GEMINI_API_KEY ไม่ได้รับอนุญาตให้เรียกใช้งาน (403 PERMISSION_DENIED) — กรุณาตรวจสอบว่า Vertex AI Express Mode ยังไม่หมดอายุ/ไม่ถูกจำกัดสิทธิ์ หรือสร้าง Gemini API Key แบบมาตรฐาน (ขึ้นต้นด้วย AIza...) จาก Google AI Studio (aistudio.google.com/apikey) แล้วอัปเดตใน Netlify Environment Variables > GEMINI_API_KEY (เปิดสิทธิ์ Functions) จากนั้นสั่ง Deploy ใหม่',
-        diagnostics
-      };
-    }
-
     return {
       status: 403,
       message:
-        'API Key ในตัวแปร GEMINI_API_KEY ไม่มีสิทธิ์ใช้งานบริการ Gemini API (403 PERMISSION_DENIED) — กรุณาตรวจสอบว่าไม่ใช่ Firebase Web API Key, ไม่ได้เปิด HTTP Referrer restriction และเปิดใช้งาน Generative Language API แล้ว หรือสร้างคีย์ใหม่จาก Google AI Studio (aistudio.google.com/apikey) แล้วอัปเดตใน Netlify Environment Variables > GEMINI_API_KEY (เปิดสิทธิ์ Functions)',
+        'API Key ในตัวแปร GEMINI_API_KEY ไม่มีสิทธิ์เรียกใช้โมเดลหรือบริการ Gemini API (403 PERMISSION_DENIED) — กรุณาตรวจสอบว่า Generative Language API เปิดใช้งานอยู่บนโปรเจกต์ของคีย์นี้ หรือสร้างคีย์ใหม่จาก Google AI Studio (aistudio.google.com/api-keys) แล้วอัปเดตใน Netlify > Environment variables > GEMINI_API_KEY (เปิดสิทธิ์ Functions)',
       diagnostics
     };
   }
@@ -184,7 +204,7 @@ export const formatGeminiOcrError = (error, context = {}) => {
   };
 };
 
-async function runWithModelFallback(ctx, buildRequest) {
+async function runModelsOnContext(ctx, buildRequest) {
   const ai = createGeminiClient(ctx);
   const attemptedModels = [];
   let lastError = null;
@@ -197,7 +217,7 @@ async function runWithModelFallback(ctx, buildRequest) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         const response = await ai.models.generateContent(buildRequest(modelName));
-        return { response, modelName, attemptedModels };
+        return { response, modelName, attemptedModels, activeCtx: ctx };
       } catch (err) {
         lastError = err;
         const info = extractGeminiErrorInfo(err);
@@ -208,6 +228,7 @@ async function runWithModelFallback(ctx, buildRequest) {
         }
         const canFallbackModel =
           hasMoreModels &&
+          !isKeyLevelBlock(info) &&
           (info.code === 403 ||
             info.code === 404 ||
             info.combined.includes('NOT_FOUND') ||
@@ -236,6 +257,38 @@ async function runWithModelFallback(ctx, buildRequest) {
   throw finalErr;
 }
 
+async function runWithModelFallback(ctx, buildRequest) {
+  try {
+    return await runModelsOnContext(ctx, buildRequest);
+  } catch (err) {
+    const info = extractGeminiErrorInfo(err);
+    // If an AQ. key is explicitly blocked on generativelanguage.googleapis.com,
+    // automatically try Vertex AI Express (aiplatform.googleapis.com) as a secondary route.
+    if (
+      ctx.keyType === 'google-aq' &&
+      !ctx.useVertexAi &&
+      info.combined.includes('API_KEY_SERVICE_BLOCKED')
+    ) {
+      const vertexCtx = resolveGeminiRuntimeContext(ctx.apiKey, true);
+      try {
+        return await runModelsOnContext(vertexCtx, buildRequest);
+      } catch (vertexErr) {
+        // Combine attempted models for full transparency if both endpoints reject the key
+        const firstModels = err?.ocrContext?.attemptedModels || [];
+        const secondModels = vertexErr?.ocrContext?.attemptedModels || [];
+        vertexErr.ocrContext = {
+          keyType: vertexCtx.keyType,
+          mode: vertexCtx.mode,
+          endpoint: `${ctx.endpoint} -> ${vertexCtx.endpoint}`,
+          attemptedModels: Array.from(new Set([...firstModels, ...secondModels]))
+        };
+        throw vertexErr;
+      }
+    }
+    throw err;
+  }
+}
+
 export async function verifyGeminiOcrConnection({ apiKey } = {}) {
   const ctx = resolveGeminiRuntimeContext(apiKey);
   if (!ctx.apiKey) {
@@ -259,7 +312,7 @@ export async function verifyGeminiOcrConnection({ apiKey } = {}) {
   }
 
   try {
-    const { modelName, attemptedModels } = await runWithModelFallback(ctx, (model) => ({
+    const { modelName, attemptedModels, activeCtx } = await runWithModelFallback(ctx, (model) => ({
       model,
       contents: 'Reply with OK'
     }));
@@ -267,27 +320,27 @@ export async function verifyGeminiOcrConnection({ apiKey } = {}) {
     return {
       ok: true,
       keyConfigured: true,
-      keyType: ctx.keyType,
-      mode: ctx.mode,
-      endpoint: ctx.endpoint,
+      keyType: activeCtx.keyType,
+      mode: activeCtx.mode,
+      endpoint: activeCtx.endpoint,
       model: modelName,
       attemptedModels,
-      message: `เชื่อมต่อระบบ OCR สำเร็จ พร้อมใช้งาน (${ctx.keyType === 'vertex-aq' ? 'Vertex AI Express (AQ.)' : 'Gemini API'} • ${modelName})`
+      message: `เชื่อมต่อระบบ OCR สำเร็จ พร้อมใช้งาน (${activeCtx.mode === 'vertexai' ? 'Vertex AI Express' : 'Gemini API'} • ${modelName})`
     };
   } catch (error) {
     const formatted = formatGeminiOcrError(error, {
-      keyType: ctx.keyType,
-      mode: ctx.mode,
-      endpoint: ctx.endpoint,
+      keyType: error?.ocrContext?.keyType || ctx.keyType,
+      mode: error?.ocrContext?.mode || ctx.mode,
+      endpoint: error?.ocrContext?.endpoint || ctx.endpoint,
       attemptedModels: error?.ocrContext?.attemptedModels || ctx.candidateModels
     });
 
     return {
       ok: false,
       keyConfigured: true,
-      keyType: ctx.keyType,
-      mode: ctx.mode,
-      endpoint: ctx.endpoint,
+      keyType: formatted.diagnostics.keyType,
+      mode: formatted.diagnostics.mode,
+      endpoint: formatted.diagnostics.endpoint,
       model: null,
       message: formatted.message,
       diagnostics: formatted.diagnostics
@@ -360,7 +413,7 @@ export async function parsePoWithGemini({
   }
   parts.push({ text: promptText });
 
-  const { response, modelName } = await runWithModelFallback(ctx, (model) => ({
+  const { response, modelName, activeCtx } = await runWithModelFallback(ctx, (model) => ({
     model,
     contents: { parts },
     config: {
@@ -440,9 +493,9 @@ export async function parsePoWithGemini({
       items: matchedItems
     },
     meta: {
-      keyType: ctx.keyType,
-      mode: ctx.mode,
-      endpoint: ctx.endpoint,
+      keyType: activeCtx.keyType,
+      mode: activeCtx.mode,
+      endpoint: activeCtx.endpoint,
       model: modelName
     }
   };
