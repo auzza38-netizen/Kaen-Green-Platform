@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { DocumentInfo, formatShippingMethod } from '../types';
 import { thaiBahtText } from '../utils/thaiBaht';
-import { Truck, Building2, Phone, User, ArrowLeft, Home, Printer } from 'lucide-react';
+import { exportDocumentToPdf, exportDocumentToPng } from '../utils/documentExport';
+import { Truck, Building2, Phone, User, ArrowLeft, Home, Printer, Image as ImageIcon, FileDown, Loader2 } from 'lucide-react';
 
 interface DocumentTemplateProps {
   document: DocumentInfo;
@@ -22,6 +23,22 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
   onBack,
   onGoHome
 }) => {
+  const [exportingFormat, setExportingFormat] = useState<'png' | 'pdf' | null>(null);
+
+  const handleExport = async (format: 'png' | 'pdf') => {
+    if (exportingFormat) return;
+    setExportingFormat(format);
+    try {
+      if (format === 'png') {
+        await exportDocumentToPng(document);
+      } else {
+        await exportDocumentToPdf(document);
+      }
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
   const getDocTitleTH = () => {
     switch (document.type) {
       case 'QUOTATION':
@@ -43,44 +60,71 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
 
   return (
     <div className="w-full space-y-3">
-      {/* Screen-only Navigation Toolbar (Kept outside A4 sheet so Print & PNG are pure A4) */}
-      {(onBack || onGoHome) && (
-        <div className="a4-no-print print:hidden flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-xl border border-[#E6E2D6] max-w-[210mm] mx-auto">
-          <div className="flex items-center gap-2">
-            {onBack && (
-              <button
-                onClick={onBack}
-                className="px-3.5 py-2 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#23311D] border border-[#E6E2D6] rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
-              >
-                <ArrowLeft className="w-4 h-4 text-[#8B5E34]" />
-                <span>ย้อนกลับ</span>
-              </button>
-            )}
-            {onGoHome && (
-              <button
-                onClick={onGoHome}
-                className="px-3.5 py-2 bg-[#5A8F3E] hover:bg-[#436E2C] text-white rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
-              >
-                <Home className="w-4 h-4" />
-                <span>กลับหน้าหลัก</span>
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2.5 ml-auto">
-            <span className="text-[11px] font-medium text-[#8B5E34] bg-[#FAF8F3] px-2.5 py-1 rounded-lg border border-[#E6E2D6]">
-              มาตรฐาน A4 (210 × 297 มม.)
-            </span>
+      {/* Screen-only Navigation & Export Toolbar (Kept outside A4 sheet so Print, PNG & PDF are pure A4) */}
+      <div className="a4-no-print print:hidden flex flex-wrap items-center justify-between gap-2.5 bg-white p-3 rounded-xl border border-[#E6E2D6] max-w-[210mm] mx-auto">
+        <div className="flex items-center gap-2">
+          {onBack && (
             <button
-              onClick={() => window.print()}
-              className="px-3.5 py-2 bg-[#263E1A] hover:bg-[#1a2c11] text-white rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
+              onClick={onBack}
+              className="px-3.5 py-2 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#23311D] border border-[#E6E2D6] rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
             >
-              <Printer className="w-4 h-4" />
-              <span>พิมพ์เอกสาร A4</span>
+              <ArrowLeft className="w-4 h-4 text-[#8B5E34]" />
+              <span>ย้อนกลับ</span>
             </button>
-          </div>
+          )}
+          {onGoHome && (
+            <button
+              onClick={onGoHome}
+              className="px-3.5 py-2 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#263E1A] border border-[#E6E2D6] rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
+            >
+              <Home className="w-4 h-4 text-[#5A8F3E]" />
+              <span>กลับหน้าหลัก</span>
+            </button>
+          )}
+          <span className="hidden sm:inline-block text-[11px] font-medium text-[#8B5E34] bg-[#FAF8F3] px-2.5 py-1 rounded-lg border border-[#E6E2D6]">
+            มาตรฐาน A4 (210 × 297 มม.)
+          </span>
         </div>
-      )}
+
+        <div className="flex flex-wrap items-center gap-2 ml-auto">
+          <button
+            type="button"
+            disabled={exportingFormat !== null}
+            onClick={() => handleExport('png')}
+            className="px-3.5 py-2 bg-[#5A8F3E] hover:bg-[#436E2C] disabled:opacity-60 text-white rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
+          >
+            {exportingFormat === 'png' ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <ImageIcon className="w-4 h-4" />
+            )}
+            <span>{exportingFormat === 'png' ? 'กำลังสร้าง PNG...' : 'บันทึก PNG'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={exportingFormat !== null}
+            onClick={() => handleExport('pdf')}
+            className="px-3.5 py-2 bg-[#8B5E34] hover:bg-[#6E4927] disabled:opacity-60 text-white rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
+          >
+            {exportingFormat === 'pdf' ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <FileDown className="w-4 h-4" />
+            )}
+            <span>{exportingFormat === 'pdf' ? 'กำลังสร้าง PDF...' : 'บันทึก PDF'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="px-3.5 py-2 bg-[#263E1A] hover:bg-[#1a2c11] text-white rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
+          >
+            <Printer className="w-4 h-4" />
+            <span>พิมพ์ A4</span>
+          </button>
+        </div>
+      </div>
 
       {/* Horizontal scroll container on small screens so the A4 paper never distorts */}
       <div className="w-full overflow-x-auto pb-2 print:overflow-visible print:pb-0">

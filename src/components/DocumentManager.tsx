@@ -14,7 +14,7 @@ import {
 import { DocumentTemplate } from './DocumentTemplate';
 import { PoOcrModal } from './PoOcrModal';
 import { exportDocumentsToExcel } from '../utils/excelExport';
-import html2canvas from 'html2canvas';
+import { exportDocumentToPdf, exportDocumentToPng } from '../utils/documentExport';
 import {
   FileText,
   Plus,
@@ -26,6 +26,8 @@ import {
   Eye,
   X,
   Image as ImageIcon,
+  FileDown,
+  Loader2,
   ArrowLeft,
   Home,
   Users,
@@ -104,6 +106,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   const [poOcrModalOpen, setPoOcrModalOpen] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<DocumentInfo | null>(null);
   const [statusUpdateDoc, setStatusUpdateDoc] = useState<DocumentInfo | null>(null);
+  const [exportingState, setExportingState] = useState<{ docId: string; format: 'png' | 'pdf' } | null>(null);
 
   // Status Form state
   const [newStatus, setNewStatus] = useState<DeliveryStatus>('IN_TRANSIT');
@@ -661,29 +664,22 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     resetFormState();
   };
 
-  const handleExportImage = async (doc: DocumentInfo) => {
-    let el = document.getElementById(`document-print-area-${doc.id}`);
-    if (!el) {
-      setPreviewDoc(doc);
-      await new Promise(resolve => setTimeout(resolve, 250));
-      el = document.getElementById(`document-print-area-${doc.id}`);
-    }
-    if (!el) return;
+  const handleExportDocument = async (doc: DocumentInfo, format: 'png' | 'pdf') => {
+    if (exportingState) return;
+    setExportingState({ docId: doc.id, format });
     try {
-      const canvas = await html2canvas(el, {
-        scale: 2,
-        useCORS: true,
-        backgroundColor: '#ffffff',
-        windowWidth: el.scrollWidth,
-        windowHeight: el.scrollHeight
-      });
-      const image = canvas.toDataURL('image/png');
-      const link = document.createElement('a');
-      link.href = image;
-      link.download = `${doc.documentNo}-A4-${doc.customerName.replace(/\s+/g, '_')}.png`;
-      link.click();
-    } catch (err) {
-      console.error('Export image error:', err);
+      const options = {
+        ensureMounted: () => {
+          setPreviewDoc(doc);
+        }
+      };
+      if (format === 'png') {
+        await exportDocumentToPng(doc, options);
+      } else {
+        await exportDocumentToPdf(doc, options);
+      }
+    } finally {
+      setExportingState(null);
     }
   };
 
@@ -1096,11 +1092,30 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                         )}
 
                         <button
-                          onClick={() => handleExportImage(doc)}
-                          className="p-1.5 text-[#6B665B] hover:text-[#263E1A] hover:bg-[#F7F5EF] rounded-lg"
-                          title="ดาวน์โหลดเป็นภาพ PNG"
+                          type="button"
+                          disabled={exportingState !== null}
+                          onClick={() => handleExportDocument(doc, 'png')}
+                          className="p-1.5 text-[#5A8F3E] hover:text-[#263E1A] hover:bg-[#F7F5EF] disabled:opacity-50 rounded-lg"
+                          title="ดาวน์โหลดเอกสาร A4 (PNG)"
                         >
-                          <ImageIcon className="w-4 h-4" />
+                          {exportingState?.docId === doc.id && exportingState.format === 'png' ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <ImageIcon className="w-4 h-4" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={exportingState !== null}
+                          onClick={() => handleExportDocument(doc, 'pdf')}
+                          className="p-1.5 text-[#8B5E34] hover:text-[#263E1A] hover:bg-[#F7F5EF] disabled:opacity-50 rounded-lg"
+                          title="ดาวน์โหลดเอกสาร A4 (PDF)"
+                        >
+                          {exportingState?.docId === doc.id && exportingState.format === 'pdf' ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <FileDown className="w-4 h-4" />
+                          )}
                         </button>
                         <button
                           onClick={() => handleShareDocument(doc)}
@@ -1666,11 +1681,39 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                 )}
 
                 <button
-                  onClick={() => handleExportImage(previewDoc)}
-                  className="px-4 py-2 bg-[#5A8F3E] hover:bg-[#436E2C] text-white font-medium rounded-xl flex items-center gap-1.5"
+                  type="button"
+                  disabled={exportingState !== null}
+                  onClick={() => handleExportDocument(previewDoc, 'png')}
+                  className="px-4 py-2 bg-[#5A8F3E] hover:bg-[#436E2C] disabled:opacity-60 text-white font-medium rounded-xl flex items-center gap-1.5"
                 >
-                  <ImageIcon className="w-4 h-4" />
-                  <span>บันทึกรูป A4 (PNG)</span>
+                  {exportingState?.docId === previewDoc.id && exportingState.format === 'png' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ImageIcon className="w-4 h-4" />
+                  )}
+                  <span>
+                    {exportingState?.docId === previewDoc.id && exportingState.format === 'png'
+                      ? 'กำลังสร้าง PNG...'
+                      : 'บันทึกรูป A4 (PNG)'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={exportingState !== null}
+                  onClick={() => handleExportDocument(previewDoc, 'pdf')}
+                  className="px-4 py-2 bg-[#8B5E34] hover:bg-[#6E4927] disabled:opacity-60 text-white font-medium rounded-xl flex items-center gap-1.5"
+                >
+                  {exportingState?.docId === previewDoc.id && exportingState.format === 'pdf' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <FileDown className="w-4 h-4" />
+                  )}
+                  <span>
+                    {exportingState?.docId === previewDoc.id && exportingState.format === 'pdf'
+                      ? 'กำลังสร้าง PDF...'
+                      : 'บันทึกไฟล์ A4 (PDF)'}
+                  </span>
                 </button>
 
                 <button

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { DocumentInfo, DeliveryStatus, User, formatShippingMethod } from '../types';
 import { DocumentTemplate } from './DocumentTemplate';
+import { exportDocumentToPdf, exportDocumentToPng } from '../utils/documentExport';
 import {
   ClipboardCheck,
   CheckCircle2,
@@ -13,7 +14,10 @@ import {
   FileText,
   UserCheck,
   ArrowLeft,
-  Printer
+  Printer,
+  Image as ImageIcon,
+  FileDown,
+  Loader2
 } from 'lucide-react';
 
 export interface DeliveryConfirmPayload {
@@ -51,6 +55,21 @@ export const DeliveryStatusTracker: React.FC<DeliveryStatusTrackerProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [previewDoc, setPreviewDoc] = useState<DocumentInfo | null>(null);
   const [confirmDoc, setConfirmDoc] = useState<DocumentInfo | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<'png' | 'pdf' | null>(null);
+
+  const handleExportPreview = async (doc: DocumentInfo, format: 'png' | 'pdf') => {
+    if (exportingFormat) return;
+    setExportingFormat(format);
+    try {
+      if (format === 'png') {
+        await exportDocumentToPng(doc);
+      } else {
+        await exportDocumentToPdf(doc);
+      }
+    } finally {
+      setExportingFormat(null);
+    }
+  };
 
   // Delivery Confirmation Modal Form State
   const [confirmStatus, setConfirmStatus] = useState<DeliveryStatus>('DELIVERED');
@@ -526,7 +545,7 @@ export const DeliveryStatusTracker: React.FC<DeliveryStatusTrackerProps> = ({
       {previewDoc && (
         <div className="a4-print-portal fixed inset-0 z-50 flex items-start justify-center bg-[#23311D]/75 backdrop-blur-sm p-4 overflow-y-auto print:static print:inset-auto print:bg-white print:p-0 print:overflow-visible">
           <div className="bg-[#F7F5EF] rounded-2xl max-w-[920px] w-full p-4 sm:p-6 shadow-2xl my-4 space-y-4 border border-[#E6E2D6] print:bg-white print:p-0 print:m-0 print:border-none print:shadow-none print:max-w-none">
-            <div className="a4-no-print print:hidden flex justify-between items-center pb-3 border-b border-[#E6E2D6]">
+            <div className="a4-no-print print:hidden flex flex-wrap justify-between items-center gap-2 pb-3 border-b border-[#E6E2D6]">
               <button
                 onClick={() => setPreviewDoc(null)}
                 className="px-3 py-1.5 bg-white hover:bg-[#EFECE2] text-[#23311D] rounded-xl font-medium text-xs flex items-center gap-1.5 border border-[#E6E2D6]"
@@ -534,13 +553,41 @@ export const DeliveryStatusTracker: React.FC<DeliveryStatusTrackerProps> = ({
                 <ArrowLeft className="w-4 h-4" />
                 <span>ย้อนกลับ</span>
               </button>
-              <button
-                onClick={() => window.print()}
-                className="px-4 py-1.5 bg-[#263E1A] hover:bg-[#1a2c11] text-white rounded-xl font-medium text-xs flex items-center gap-1.5"
-              >
-                <Printer className="w-4 h-4" />
-                <span>พิมพ์ใบส่งของ A4</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={exportingFormat !== null}
+                  onClick={() => handleExportPreview(previewDoc, 'png')}
+                  className="px-3.5 py-1.5 bg-[#5A8F3E] hover:bg-[#436E2C] disabled:opacity-60 text-white rounded-xl font-medium text-xs flex items-center gap-1.5"
+                >
+                  {exportingFormat === 'png' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ImageIcon className="w-4 h-4" />
+                  )}
+                  <span>{exportingFormat === 'png' ? 'กำลังสร้าง PNG...' : 'บันทึก PNG'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingFormat !== null}
+                  onClick={() => handleExportPreview(previewDoc, 'pdf')}
+                  className="px-3.5 py-1.5 bg-[#8B5E34] hover:bg-[#6E4927] disabled:opacity-60 text-white rounded-xl font-medium text-xs flex items-center gap-1.5"
+                >
+                  {exportingFormat === 'pdf' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <FileDown className="w-4 h-4" />
+                  )}
+                  <span>{exportingFormat === 'pdf' ? 'กำลังสร้าง PDF...' : 'บันทึก PDF'}</span>
+                </button>
+                <button
+                  onClick={() => window.print()}
+                  className="px-4 py-1.5 bg-[#263E1A] hover:bg-[#1a2c11] text-white rounded-xl font-medium text-xs flex items-center gap-1.5"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>พิมพ์ใบส่งของ A4</span>
+                </button>
+              </div>
             </div>
 
             <DocumentTemplate

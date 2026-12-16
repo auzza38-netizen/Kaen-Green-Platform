@@ -9,6 +9,7 @@ import {
   formatShippingMethod
 } from '../types';
 import { DocumentTemplate } from './DocumentTemplate';
+import { exportDocumentToPdf, exportDocumentToPng } from '../utils/documentExport';
 import {
   Users,
   Plus,
@@ -29,7 +30,10 @@ import {
   ExternalLink,
   Printer,
   ArrowLeft,
-  Receipt
+  Receipt,
+  Image as ImageIcon,
+  FileDown,
+  Loader2
 } from 'lucide-react';
 
 interface CustomerManagerProps {
@@ -66,7 +70,22 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
   // State for viewing linked documents of a specific customer
   const [historyCustomer, setHistoryCustomer] = useState<Customer | null>(null);
   const [previewDoc, setPreviewDoc] = useState<DocumentInfo | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<'png' | 'pdf' | null>(null);
   const [issueDocChoiceCustomer, setIssueDocChoiceCustomer] = useState<Customer | null>(null);
+
+  const handleExportPreview = async (doc: DocumentInfo, format: 'png' | 'pdf') => {
+    if (exportingFormat) return;
+    setExportingFormat(format);
+    try {
+      if (format === 'png') {
+        await exportDocumentToPng(doc);
+      } else {
+        await exportDocumentToPdf(doc);
+      }
+    } finally {
+      setExportingFormat(null);
+    }
+  };
 
   const [formData, setFormData] = useState<{
     name: string;
@@ -730,7 +749,33 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
               onGoHome={() => setPreviewDoc(null)}
             />
 
-            <div className="a4-no-print print:hidden flex justify-end gap-2 pt-3 border-t border-[#E6E2D6] text-xs">
+            <div className="a4-no-print print:hidden flex flex-wrap justify-end gap-2 pt-3 border-t border-[#E6E2D6] text-xs">
+              <button
+                type="button"
+                disabled={exportingFormat !== null}
+                onClick={() => handleExportPreview(previewDoc, 'png')}
+                className="px-4 py-2 bg-[#5A8F3E] hover:bg-[#436E2C] disabled:opacity-60 text-white font-medium rounded-xl flex items-center gap-1.5"
+              >
+                {exportingFormat === 'png' ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ImageIcon className="w-4 h-4" />
+                )}
+                <span>{exportingFormat === 'png' ? 'กำลังสร้าง PNG...' : 'บันทึกรูป A4 (PNG)'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={exportingFormat !== null}
+                onClick={() => handleExportPreview(previewDoc, 'pdf')}
+                className="px-4 py-2 bg-[#8B5E34] hover:bg-[#6E4927] disabled:opacity-60 text-white font-medium rounded-xl flex items-center gap-1.5"
+              >
+                {exportingFormat === 'pdf' ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <FileDown className="w-4 h-4" />
+                )}
+                <span>{exportingFormat === 'pdf' ? 'กำลังสร้าง PDF...' : 'บันทึกไฟล์ A4 (PDF)'}</span>
+              </button>
               <button
                 onClick={() => window.print()}
                 className="px-4 py-2 bg-[#263E1A] hover:bg-[#1a2c11] text-white font-medium rounded-xl flex items-center gap-1.5"
