@@ -2,6 +2,14 @@ import React, { useState } from 'react';
 import { Product, User, StockMovement } from '../types';
 import { exportProductsToExcel } from '../utils/excelExport';
 import {
+  KAEN_GREEN_CATALOG_PARSED,
+  KAEN_GREEN_CATALOG_PRODUCTS,
+  KAEN_GREEN_CATALOG_SOURCE_LABEL,
+  normalizeGoogleSheetCsvUrl,
+  parseKaenGreenCsv,
+  ParsedCatalogResult
+} from '../data/kaenGreenCatalog';
+import {
   Package,
   Plus,
   Search,
@@ -23,7 +31,12 @@ import {
   MinusCircle,
   RefreshCw,
   FileCode,
-  ArrowUpDown
+  ArrowUpDown,
+  Link2,
+  Database,
+  Loader2,
+  CheckCircle2,
+  FileUp
 } from 'lucide-react';
 
 interface InventoryViewProps {
@@ -31,6 +44,16 @@ interface InventoryViewProps {
   movements?: StockMovement[];
   onSaveProduct: (product: Partial<Product>, customMovement?: Partial<StockMovement>) => void;
   onDeleteProduct: (id: string) => void;
+  onBatchImportProducts?: (
+    products: Product[],
+    options?: { preserveExistingStock?: boolean; sourceLabel?: string }
+  ) => Promise<{
+    syncedCount: number;
+    createdCount: number;
+    updatedCount: number;
+    syncedToCloud: boolean;
+  }>;
+  isFirestoreConnected?: boolean;
   onOpenScanner: () => void;
   currentUser: User;
 }
@@ -40,6 +63,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   movements = [],
   onSaveProduct,
   onDeleteProduct,
+  onBatchImportProducts,
+  isFirestoreConnected = false,
   onOpenScanner,
   currentUser
 }) => {
@@ -63,20 +88,38 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [adjustNote, setAdjustNote] = useState<string>('เติมสต็อคผักสดประจำวัน');
   const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
 
+  // Catalog Sync & Google Sheets Link / CSV Import Modal State
+  const [catalogModalOpen, setCatalogModalOpen] = useState(false);
+  const [preserveExistingStock, setPreserveExistingStock] = useState(true);
+  const [sheetLinkInput, setSheetLinkInput] = useState<string>(
+    () => localStorage.getItem('kaen_custom_google_sheet_url') || ''
+  );
+  const [isFetchingSheet, setIsFetchingSheet] = useState(false);
+  const [isSyncingCatalog, setIsSyncingCatalog] = useState(false);
+  const [sheetError, setSheetError] = useState<string | null>(null);
+  const [sheetPreview, setSheetPreview] = useState<{
+    sourceLabel: string;
+    parsed: ParsedCatalogResult;
+  } | null>(null);
+
   const safeProducts = products || [];
   const categories = Array.from(new Set(safeProducts.map(p => p.category)));
 
   // Filtered and Sorted list
   const filteredProducts = safeProducts
     .filter(p => {
+      const q = searchTerm.toLowerCase();
       const matchesSearch =
-        p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        p.code.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (p.qrCode && p.qrCode.toLowerCase().includes(searchTerm.toLowerCase())) ||
-        p.location.toLowerCase().includes(searchTerm.toLowerCase());
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.code.toLowerCase().includes(q) ||
+        (p.qrCode && p.qrCode.toLowerCase().includes(q)) ||
+        p.category.toLowerCase().includes(q) ||
+        p.location.toLowerCase().includes(q) ||
+        (p.description && p.description.toLowerCase().includes(q));
 
       const matchesCategory = selectedCategory === 'ALL' || p.category === selectedCategory;
-      const matchesLowStock = !onlyLowStock || p.quantity <= p.minQuantity;
+      const matchesLowStock = !onlyLowStock || (p.minQuantity > 0 && p.quantity <= p.minQuantity);
 
       return matchesSearch && matchesCategory && matchesLowStock;
     })
@@ -87,10 +130,122 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       return a.name.localeCompare(b.name, 'th');
     });
 
-  const lowStockCount = safeProducts.filter(p => p.quantity <= p.minQuantity).length;
+  const lowStockCount = safeProducts.filter(p => p.minQuantity > 0 && p.quantity <= p.minQuantity).length;
   const totalItemsCount = safeProducts.reduce((acc, p) => acc + p.quantity, 0);
   const totalStockValuation = safeProducts.reduce((acc, p) => acc + p.quantity * p.costPrice, 0);
   const totalRetailValue = safeProducts.reduce((acc, p) => acc + p.quantity * p.sellingPrice, 0);
+
+  const handleSyncOfficialCatalog = async () => {
+    if (!onBatchImportProducts) return;
+    setIsSyncingCatalog(true);
+    setSheetError(null);
+    try {
+      const res = await onBatchImportProducts(KAEN_GREEN_CATALOG_PRODUCTS, {
+        preserveExistingStock,
+        sourceLabel: KAEN_GREEN_CATALOG_SOURCE_LABEL
+      });
+      setFeedbackBanner(
+        `เชื่อมข้อมูลสินค้า KAEN GREEN สำเร็จ ${res.syncedCount} รายการ (เพิ่มใหม่ ${res.createdCount} · อัปเดต ${res.updatedCount})${
+          res.syncedToCloud ? ' และบันทึกขึ้นฐานข้อมูลกลาง Firestore แล้ว' : ''
+        }`
+      );
+      setTimeout(() => setFeedbackBanner(null), 5000);
+      setCatalogModalOpen(false);
+    } catch (err: any) {
+      setSheetError(err?.message || 'ไม่สามารถซิงค์แคตตาล็อกสินค้าได้');
+    } finally {
+      setIsSyncingCatalog(false);
+    }
+  };
+
+  const handleFetchFromSheetLink = async () => {
+    const trimmed = sheetLinkInput.trim();
+    if (!trimmed) {
+      setSheetError('กรุณาวางลิงค์ Google Sheets หรือลิงค์ไฟล์ CSV ก่อนดึงข้อมูล');
+      return;
+    }
+    setIsFetchingSheet(true);
+    setSheetError(null);
+    setSheetPreview(null);
+    try {
+      localStorage.setItem('kaen_custom_google_sheet_url', trimmed);
+      const csvUrl = normalizeGoogleSheetCsvUrl(trimmed);
+      const res = await fetch(csvUrl);
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const csvText = await res.text();
+      if (csvText.trim().startsWith('<!DOCTYPE') || csvText.trim().startsWith('<html')) {
+        throw new Error('NOT_PUBLIC_CSV');
+      }
+      const parsed = parseKaenGreenCsv(csvText);
+      if (parsed.products.length === 0) {
+        throw new Error('EMPTY_ROWS');
+      }
+      setSheetPreview({
+        sourceLabel: 'Google Sheets Link',
+        parsed
+      });
+    } catch (err: any) {
+      const msg = err?.message || '';
+      if (msg === 'NOT_PUBLIC_CSV') {
+        setSheetError(
+          'ลิงค์ Google Sheets นี้ยังไม่ได้เปิดสิทธิ์สาธารณะ กรุณาเปิดแชร์แบบ "ทุกคนที่มีลิงค์สามารถดูได้" (Anyone with the link: Viewer) หรือดาวน์โหลดเป็นไฟล์ CSV แล้วอัปโหลดด้านล่างแทน'
+        );
+      } else if (msg === 'EMPTY_ROWS') {
+        setSheetError('ไม่พบรายการสินค้าในไฟล์ CSV กรุณาตรวจสอบหัวคอลัมน์ (เช่น Product, ต้นทุน, ราคาขายปลีก, เลขบาร์โค้ด)');
+      } else {
+        setSheetError(
+          'ไม่สามารถดึงข้อมูลจากลิงค์นี้ได้โดยตรง (อาจติดสิทธิ์แชร์หรือ CORS ของ Google Sheets) แนะนำให้กด ไฟล์ > ดาวน์โหลด > CSV ใน Google Sheets แล้วเลือกอัปโหลดไฟล์ CSV ด้านล่าง'
+        );
+      }
+    } finally {
+      setIsFetchingSheet(false);
+    }
+  };
+
+  const handleUploadCsvFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSheetError(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      const parsed = parseKaenGreenCsv(text);
+      if (parsed.products.length === 0) {
+        setSheetError('ไม่พบรายการสินค้าในไฟล์ CSV ที่เลือก');
+        return;
+      }
+      setSheetPreview({
+        sourceLabel: file.name,
+        parsed
+      });
+    };
+    reader.readAsText(file, 'utf-8');
+    e.target.value = '';
+  };
+
+  const handleConfirmPreviewImport = async () => {
+    if (!sheetPreview || !onBatchImportProducts) return;
+    setIsSyncingCatalog(true);
+    setSheetError(null);
+    try {
+      const res = await onBatchImportProducts(sheetPreview.parsed.products, {
+        preserveExistingStock,
+        sourceLabel: sheetPreview.sourceLabel
+      });
+      setFeedbackBanner(
+        `นำเข้าสินค้าจาก ${sheetPreview.sourceLabel} สำเร็จ ${res.syncedCount} รายการ (เพิ่มใหม่ ${res.createdCount} · อัปเดต ${res.updatedCount})`
+      );
+      setTimeout(() => setFeedbackBanner(null), 5000);
+      setSheetPreview(null);
+      setCatalogModalOpen(false);
+    } catch (err: any) {
+      setSheetError(err?.message || 'เกิดข้อผิดพลาดระหว่างบันทึกข้อมูลสินค้า');
+    } finally {
+      setIsSyncingCatalog(false);
+    }
+  };
 
   const handleOpenAddModal = () => {
     setEditingProduct({
@@ -389,6 +544,18 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               <span>สแกนบาร์โค้ด</span>
             </button>
 
+            <button
+              onClick={() => {
+                setSheetError(null);
+                setCatalogModalOpen(true);
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#263E1A] border border-[#5A8F3E]/40 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+              title="เชื่อมแคตตาล็อกสินค้า KAEN GREEN (127 รายการ) หรืออัปเดตจากลิงค์ Google Sheets / CSV"
+            >
+              <Link2 className="w-3.5 h-3.5 text-[#5A8F3E]" />
+              <span>เชื่อมสินค้า / นำเข้า Sheet</span>
+            </button>
+
             <a
               href={localStorage.getItem('kaen_custom_google_sheet_url') || 'https://sheets.new'}
               target="_blank"
@@ -503,7 +670,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       ) : viewMode === 'grid' ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-5">
           {filteredProducts.map(p => {
-            const isLow = p.quantity <= p.minQuantity;
+            const isLow = p.minQuantity > 0 && p.quantity <= p.minQuantity;
             return (
               <div
                 key={p.id}
@@ -614,7 +781,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </thead>
             <tbody className="divide-y divide-[#E6E2D6]">
               {filteredProducts.map(p => {
-                const isLow = p.quantity <= p.minQuantity;
+                const isLow = p.minQuantity > 0 && p.quantity <= p.minQuantity;
                 return (
                   <tr key={p.id} className="hover:bg-[#FAF8F3] transition-colors">
                     <td className="px-5 py-3.5 font-mono text-[#6B665B] tabular-nums whitespace-nowrap">
@@ -628,7 +795,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           referrerPolicy="no-referrer"
                           className="w-9 h-9 rounded-lg object-cover border border-[#E6E2D6] shrink-0"
                         />
-                        <span className="font-semibold text-[#23311D] text-sm">{p.name}</span>
+                        <div className="min-w-0">
+                          <span className="font-semibold text-[#23311D] text-sm block">{p.name}</span>
+                          {p.description && (
+                            <span className="text-[11px] text-[#6B665B] line-clamp-1 block max-w-md">
+                              {p.description}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </td>
                     <td className="px-5 py-3.5 text-[#6B665B] whitespace-nowrap">
@@ -1178,6 +1352,194 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           </div>
         );
       })()}
+
+      {/* Catalog Sync & Google Sheets Link / CSV Import Modal */}
+      {catalogModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#23311D]/60 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-[#E6E2D6] my-8 space-y-5">
+            <div className="flex justify-between items-start pb-3.5 border-b border-[#E6E2D6]">
+              <div>
+                <h3 className="font-bold text-[#263E1A] text-base flex items-center gap-2">
+                  <Link2 className="w-5 h-5 text-[#5A8F3E]" />
+                  <span>เชื่อมข้อมูลสินค้า KAEN GREEN & นำเข้าจาก Google Sheets</span>
+                </h3>
+                <p className="text-xs text-[#6B665B] mt-1">
+                  อัปเดตรายการสินค้า บาร์โค้ด ต้นทุน ราคาส่งห้าง (+10%) ราคาขายปลีก และป้ายเหลืองแบบรวมชุด
+                </p>
+              </div>
+              <button
+                onClick={() => setCatalogModalOpen(false)}
+                className="text-[#8B5E34] hover:text-[#23311D] p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {sheetError && (
+              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 leading-relaxed">
+                {sheetError}
+              </div>
+            )}
+
+            {/* Preserve Existing Stock Toggle */}
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#FAF8F3] border border-[#E6E2D6] cursor-pointer text-xs">
+              <input
+                type="checkbox"
+                checked={preserveExistingStock}
+                onChange={e => setPreserveExistingStock(e.target.checked)}
+                className="mt-0.5 accent-[#5A8F3E]"
+              />
+              <span className="text-[#23311D]">
+                <strong className="font-semibold">คงจำนวนสต็อคคงเหลือเดิม</strong> สำหรับสินค้าที่มีบาร์โค้ดหรือรหัสตรงกันอยู่แล้ว (อัปเดตเฉพาะชื่อ หมวดหมู่ หน่วยนับ ต้นทุน และราคาขาย)
+              </span>
+            </label>
+
+            {/* Section 1: Official 127-Item Embedded Catalog */}
+            <div className="p-4 rounded-2xl bg-[#F7F5EF] border border-[#E6E2D6] space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h4 className="font-bold text-[#263E1A] text-sm flex items-center gap-1.5">
+                    <Database className="w-4 h-4 text-[#5A8F3E]" />
+                    <span>{KAEN_GREEN_CATALOG_SOURCE_LABEL}</span>
+                  </h4>
+                  <p className="text-xs text-[#6B665B] mt-1">
+                    พร้อมจำหน่าย {KAEN_GREEN_CATALOG_PARSED.stats.active} รายการ · รอกำหนดราคา{' '}
+                    {KAEN_GREEN_CATALOG_PARSED.stats.inactive} รายการ · มีเลขบาร์โค้ด{' '}
+                    {KAEN_GREEN_CATALOG_PARSED.stats.withBarcode} รายการ
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSyncOfficialCatalog}
+                  disabled={isSyncingCatalog}
+                  className="px-4 py-2.5 bg-[#5A8F3E] hover:bg-[#436E2C] disabled:opacity-60 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                >
+                  {isSyncingCatalog ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4" />
+                  )}
+                  <span>
+                    {isFirestoreConnected
+                      ? 'ซิงค์ 127 รายการขึ้น Firestore'
+                      : 'โหลด 127 รายการเข้าคลัง'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Section 2: Google Sheets URL or CSV File Upload */}
+            <div className="p-4 rounded-2xl bg-white border border-[#E6E2D6] space-y-3">
+              <h4 className="font-bold text-[#263E1A] text-sm flex items-center gap-1.5">
+                <FileSpreadsheet className="w-4 h-4 text-[#5A8F3E]" />
+                <span>อัปเดตจากลิงค์ Google Sheets หรือไฟล์ CSV ใหม่</span>
+              </h4>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="url"
+                  value={sheetLinkInput}
+                  onChange={e => setSheetLinkInput(e.target.value)}
+                  placeholder="วางลิงค์ Google Sheets เช่น https://docs.google.com/spreadsheets/d/.../edit#gid=0"
+                  className="flex-1 px-3 py-2 text-xs bg-[#F7F5EF] border border-[#E6E2D6] rounded-xl text-[#23311D] focus:outline-none focus:border-[#5A8F3E]"
+                />
+                <button
+                  type="button"
+                  onClick={handleFetchFromSheetLink}
+                  disabled={isFetchingSheet}
+                  className="px-4 py-2 bg-[#263E1A] hover:bg-[#1b2d12] disabled:opacity-60 text-white rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  {isFetchingSheet ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  <span>ดึงข้อมูลจากลิงค์</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                <span className="text-[#6B665B]">
+                  หรือนำเข้าไฟล์ CSV ที่ดาวน์โหลดจาก Google Sheets โดยตรง:
+                </span>
+                <label className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#263E1A] border border-[#E6E2D6] rounded-xl font-medium cursor-pointer transition-colors">
+                  <FileUp className="w-3.5 h-3.5 text-[#5A8F3E]" />
+                  <span>เลือกไฟล์ CSV</span>
+                  <input
+                    type="file"
+                    accept=".csv,text/csv"
+                    onChange={handleUploadCsvFile}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              {sheetPreview && (
+                <div className="mt-3 p-3.5 rounded-xl bg-[#FAF8F3] border border-[#5A8F3E]/40 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="font-semibold text-[#263E1A]">
+                      พบสินค้า {sheetPreview.parsed.stats.total} รายการ จาก {sheetPreview.sourceLabel}
+                    </div>
+                    <div className="text-[#6B665B]">
+                      พร้อมจำหน่าย {sheetPreview.parsed.stats.active} · บาร์โค้ด {sheetPreview.parsed.stats.withBarcode}
+                    </div>
+                  </div>
+
+                  <div className="max-h-40 overflow-y-auto rounded-lg border border-[#E6E2D6] bg-white">
+                    <table className="w-full text-[11px] text-left">
+                      <thead className="bg-[#F7F5EF] text-[#8B5E34] border-b border-[#E6E2D6]">
+                        <tr>
+                          <th className="px-2.5 py-1.5">บาร์โค้ด</th>
+                          <th className="px-2.5 py-1.5">ชื่อสินค้า</th>
+                          <th className="px-2.5 py-1.5">หน่วย</th>
+                          <th className="px-2.5 py-1.5 text-right">ทุน</th>
+                          <th className="px-2.5 py-1.5 text-right">ขายปลีก</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E6E2D6]">
+                        {sheetPreview.parsed.products.slice(0, 8).map(item => (
+                          <tr key={item.id}>
+                            <td className="px-2.5 py-1.5 font-mono text-[#6B665B]">{item.code}</td>
+                            <td className="px-2.5 py-1.5 font-medium text-[#23311D]">{item.name}</td>
+                            <td className="px-2.5 py-1.5 text-[#6B665B]">{item.unit}</td>
+                            <td className="px-2.5 py-1.5 text-right font-mono">฿{item.costPrice}</td>
+                            <td className="px-2.5 py-1.5 text-right font-mono text-[#5A8F3E] font-semibold">
+                              ฿{item.sellingPrice}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSheetPreview(null)}
+                      className="px-3.5 py-1.5 bg-white border border-[#E6E2D6] text-[#6B665B] rounded-lg text-xs font-medium"
+                    >
+                      ยกเลิกตัวอย่าง
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmPreviewImport}
+                      disabled={isSyncingCatalog}
+                      className="px-4 py-1.5 bg-[#5A8F3E] hover:bg-[#436E2C] disabled:opacity-60 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5"
+                    >
+                      {isSyncingCatalog ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5" />
+                      )}
+                      <span>ยืนยันนำเข้า {sheetPreview.parsed.stats.total} รายการ</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

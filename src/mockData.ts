@@ -1,4 +1,5 @@
 import { Product, StockMovement, DocumentInfo, User, AppNotification, Customer, Supplier, AppTabId } from './types';
+import { KAEN_GREEN_CATALOG_PRODUCTS } from './data/kaenGreenCatalog';
 
 export const ALL_TABS: AppTabId[] = [
   'inventory',
@@ -42,7 +43,7 @@ export const INITIAL_CUSTOMERS: Customer[] = [];
 
 export const INITIAL_SUPPLIERS: Supplier[] = [];
 
-export const INITIAL_PRODUCTS: Product[] = [];
+export const INITIAL_PRODUCTS: Product[] = KAEN_GREEN_CATALOG_PRODUCTS;
 
 export const INITIAL_MOVEMENTS: StockMovement[] = [];
 

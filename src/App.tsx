@@ -30,6 +30,7 @@ import {
   adminCreateUserInFirestore,
   adminDeleteUserFromFirestore,
   adminUpdateUserInFirestore,
+  batchUpsertProductsToFirestore,
   deleteCustomerFromFirestore,
   deleteProductFromFirestore,
   deleteSupplierFromFirestore,
@@ -612,6 +613,78 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleBatchImportProducts = async (
+    importedProducts: Product[],
+    options?: { preserveExistingStock?: boolean; sourceLabel?: string }
+  ): Promise<{
+    syncedCount: number;
+    createdCount: number;
+    updatedCount: number;
+    syncedToCloud: boolean;
+  }> => {
+    const preserveStock = options?.preserveExistingStock !== false;
+    let createdLocal = 0;
+    let updatedLocal = 0;
+
+    setProducts(prev => {
+      const merged = [...prev];
+      const indexById = new Map<string, number>();
+      const indexByCode = new Map<string, number>();
+      merged.forEach((p, idx) => {
+        indexById.set(p.id, idx);
+        if (p.code) indexByCode.set(p.code.trim(), idx);
+      });
+
+      for (const incoming of importedProducts) {
+        const existingIdx = indexById.has(incoming.id)
+          ? indexById.get(incoming.id)!
+          : incoming.code && indexByCode.has(incoming.code.trim())
+          ? indexByCode.get(incoming.code.trim())!
+          : -1;
+
+        if (existingIdx >= 0) {
+          const cur = merged[existingIdx];
+          merged[existingIdx] = {
+            ...cur,
+            ...incoming,
+            id: cur.id,
+            quantity: preserveStock ? cur.quantity : incoming.quantity,
+            minQuantity: preserveStock ? cur.minQuantity : incoming.minQuantity,
+            updatedAt: new Date().toISOString()
+          };
+          updatedLocal++;
+        } else {
+          const nextIdx = merged.length;
+          merged.push({ ...incoming, updatedAt: new Date().toISOString() });
+          indexById.set(incoming.id, nextIdx);
+          if (incoming.code) indexByCode.set(incoming.code.trim(), nextIdx);
+          createdLocal++;
+        }
+      }
+      return merged;
+    });
+
+    if (isFirestoreConfigured() && auth?.currentUser) {
+      const cloudRes = await batchUpsertProductsToFirestore(importedProducts, {
+        preserveExistingStock: preserveStock
+      });
+      showToast(
+        `เชื่อมข้อมูลสินค้าสำเร็จ ${cloudRes.syncedCount} รายการ (เพิ่มใหม่ ${cloudRes.createdCount} · อัปเดต ${cloudRes.updatedCount}) บนฐานข้อมูลกลาง Firestore`
+      );
+      return { ...cloudRes, syncedToCloud: true };
+    }
+
+    showToast(
+      `นำเข้าสินค้า${options?.sourceLabel ? ` (${options.sourceLabel})` : ''} สำเร็จ ${importedProducts.length} รายการ (เพิ่มใหม่ ${createdLocal} · อัปเดต ${updatedLocal})`
+    );
+    return {
+      syncedCount: importedProducts.length,
+      createdCount: createdLocal,
+      updatedCount: updatedLocal,
+      syncedToCloud: false
+    };
+  };
+
   // Handler for Sales Checkout & Documents
   const handleCompleteSale = async (docData: Partial<DocumentInfo>) => {
     const fullDoc: DocumentInfo = docData as DocumentInfo;
@@ -998,7 +1071,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const lowStockCount = (products || []).filter(p => p.quantity <= p.minQuantity).length;
+  const lowStockCount = (products || []).filter(p => p.minQuantity > 0 && p.quantity <= p.minQuantity).length;
   const pendingDeliveryNotesCount = (documents || []).filter(
     d => d.type === 'DELIVERY_NOTE' && d.deliveryStatus !== 'DELIVERED' && d.deliveryStatus !== 'CANCELLED'
   ).length;
@@ -1211,6 +1284,8 @@ export const App: React.FC = () => {
                     movements={movements}
                     onSaveProduct={handleSaveProduct}
                     onDeleteProduct={handleDeleteProduct}
+                    onBatchImportProducts={handleBatchImportProducts}
+                    isFirestoreConnected={Boolean(firebaseUid && isFirestoreConfigured())}
                     onOpenScanner={() => setScannerOpen(true)}
                     currentUser={currentUser}
                   />

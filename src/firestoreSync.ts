@@ -13,7 +13,8 @@ import {
   Timestamp,
   Unsubscribe,
   updateDoc,
-  where
+  where,
+  writeBatch
 } from 'firebase/firestore';
 import type { User as FirebaseUser } from 'firebase/auth';
 import { auth, db } from './firebaseAuth';
@@ -471,7 +472,7 @@ export const subscribeProductsFromFirestore = (
   onFatalError?: (error: Error) => void
 ): Unsubscribe => {
   if (!db || !auth?.currentUser) return () => {};
-  const q = query(collection(db, 'products'), limit(200));
+  const q = query(collection(db, 'products'), limit(300));
   return onSnapshot(
     q,
     snapshot => {
@@ -757,6 +758,118 @@ export const deleteProductFromFirestore = async (productId: string): Promise<voi
   }
 };
 
+export const batchUpsertProductsToFirestore = async (
+  productsToSync: Product[],
+  options?: { preserveExistingStock?: boolean }
+): Promise<{ syncedCount: number; createdCount: number; updatedCount: number }> => {
+  if (!db || !auth?.currentUser) {
+    throw new Error('กรุณาเข้าสู่ระบบด้วย Google Sign-In ก่อนซิงค์รายการสินค้าขึ้น Firestore');
+  }
+  if (productsToSync.length === 0) {
+    return { syncedCount: 0, createdCount: 0, updatedCount: 0 };
+  }
+
+  const uid = auth.currentUser.uid;
+  const preserveStock = options?.preserveExistingStock !== false;
+
+  // Single bounded read to detect existing docs and preserve stock counts / immutable fields
+  const existingById = new Map<string, { quantity: number; minQuantity: number }>();
+  const existingIdByCode = new Map<string, string>();
+  try {
+    const existingSnap = await getDocs(query(collection(db, 'products'), limit(500)));
+    existingSnap.docs.forEach(d => {
+      const data = d.data() as Record<string, unknown>;
+      existingById.set(d.id, {
+        quantity: Math.max(0, Number(data.quantity) || 0),
+        minQuantity: Math.max(0, Number(data.minQuantity) || 0)
+      });
+      if (typeof data.code === 'string' && data.code.trim()) {
+        existingIdByCode.set(data.code.trim(), d.id);
+      }
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'products');
+  }
+
+  const CHUNK_SIZE = 50;
+  let createdCount = 0;
+  let updatedCount = 0;
+
+  for (let start = 0; start < productsToSync.length; start += CHUNK_SIZE) {
+    const chunk = productsToSync.slice(start, start + CHUNK_SIZE);
+    const batch = writeBatch(db);
+
+    for (const product of chunk) {
+      const preferredId = toValidDocId(product.id, 'prod');
+      const matchedIdByCode =
+        product.code && existingIdByCode.has(product.code.trim())
+          ? existingIdByCode.get(product.code.trim())!
+          : null;
+      const docId = existingById.has(preferredId)
+        ? preferredId
+        : matchedIdByCode || preferredId;
+
+      const existingMeta = existingById.get(docId);
+      const isExisting = Boolean(existingMeta);
+      const ref = doc(db, 'products', docId);
+
+      const finalQuantity =
+        isExisting && preserveStock && existingMeta
+          ? existingMeta.quantity
+          : Math.max(0, Number(product.quantity) || 0);
+      const finalMinQuantity =
+        isExisting && preserveStock && existingMeta
+          ? existingMeta.minQuantity
+          : Math.max(0, Number(product.minQuantity) || 0);
+
+      const editableFields = stripUndefined({
+        code: clampStr(product.code || docId, 100),
+        qrCode: product.qrCode ? clampStr(product.qrCode, 120) : undefined,
+        name: clampStr(product.name || 'สินค้า', 250),
+        category: clampStr(product.category || 'ผักสด', 120),
+        unit: clampStr(product.unit || 'แพ็ค', 60),
+        costPrice: Math.max(0, Number(product.costPrice) || 0),
+        sellingPrice: Math.max(0, Number(product.sellingPrice) || 0),
+        quantity: finalQuantity,
+        minQuantity: finalMinQuantity,
+        location: clampStr(product.location || 'ห้องเย็น Cold-A01', 150),
+        imageUrl: product.imageUrl ? clampStr(product.imageUrl, 1000) : undefined,
+        description: product.description ? clampStr(product.description, 1000) : undefined,
+        updatedAt: serverTimestamp()
+      });
+
+      if (isExisting) {
+        batch.update(ref, editableFields);
+        updatedCount++;
+      } else {
+        batch.set(ref, {
+          id: docId,
+          ...editableFields,
+          ownerUid: uid,
+          createdAt: serverTimestamp()
+        });
+        existingById.set(docId, {
+          quantity: finalQuantity,
+          minQuantity: finalMinQuantity
+        });
+        createdCount++;
+      }
+    }
+
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'products (batch)');
+    }
+  }
+
+  return {
+    syncedCount: createdCount + updatedCount,
+    createdCount,
+    updatedCount
+  };
+};
+
 export const saveCustomerToFirestore = async (customer: Customer): Promise<void> => {
   if (!db || !auth?.currentUser) return;
   const uid = auth.currentUser.uid;
@@ -1008,9 +1121,11 @@ export const pushWorkspaceSnapshotToFirestore = async (data: {
   }
   let count = 0;
 
-  for (const prod of data.products) {
-    await saveProductToFirestore(prod);
-    count++;
+  if (data.products.length > 0) {
+    const prodResult = await batchUpsertProductsToFirestore(data.products, {
+      preserveExistingStock: false
+    });
+    count += prodResult.syncedCount;
   }
   for (const cust of data.customers) {
     await saveCustomerToFirestore(cust);
