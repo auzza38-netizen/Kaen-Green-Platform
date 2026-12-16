@@ -88,6 +88,15 @@
     height: auto !important;
   }
 
+  .a4-scale-outer,
+  .a4-scale-inner {
+    width: auto !important;
+    height: auto !important;
+    transform: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
   body:has(.a4-document-sheet) .a4-document-sheet,
   body:has(.a4-document-sheet) .a4-document-sheet * {
     visibility: visible !important;
@@ -106,6 +115,7 @@
     border-radius: 0 !important;
     box-shadow: none !important;
     background: #ffffff !important;
+    transform: none !important;
   }
 
   .a4-document-sheet thead {

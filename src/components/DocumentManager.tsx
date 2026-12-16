@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   DocumentInfo,
   Product,
@@ -11,7 +12,7 @@ import {
   normalizeShippingMethod,
   formatShippingMethod
 } from '../types';
-import { DocumentTemplate } from './DocumentTemplate';
+import { FullScreenDocumentPreviewModal } from './FullScreenDocumentPreviewModal';
 import { PoOcrModal } from './PoOcrModal';
 import { exportDocumentsToExcel } from '../utils/excelExport';
 import { exportDocumentToPdf, exportDocumentToPng } from '../utils/documentExport';
@@ -19,7 +20,6 @@ import {
   FileText,
   Plus,
   Search,
-  Printer,
   Share2,
   FileSpreadsheet,
   Truck,
@@ -28,16 +28,44 @@ import {
   Image as ImageIcon,
   FileDown,
   Loader2,
-  ArrowLeft,
-  Home,
   Users,
   UserCheck,
   CopyPlus,
   Building2,
   Factory,
   ScanText,
-  Edit3
+  Edit3,
+  Calendar
 } from 'lucide-react';
+
+const toDateInputValue = (iso?: string, fallbackToday = false): string => {
+  if (!iso) {
+    if (!fallbackToday) return '';
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    if (!fallbackToday) return '';
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+const buildIsoFromDateInput = (dateStr: string, preserveTimeFromIso?: string): string => {
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(n => !Number.isFinite(n))) {
+    return new Date().toISOString();
+  }
+  const [y, m, d] = parts;
+  const base =
+    preserveTimeFromIso && !Number.isNaN(new Date(preserveTimeFromIso).getTime())
+      ? new Date(preserveTimeFromIso)
+      : new Date();
+  return new Date(y, m - 1, d, base.getHours(), base.getMinutes(), base.getSeconds()).toISOString();
+};
 
 interface DocumentManagerProps {
   documents: DocumentInfo[];
@@ -64,6 +92,8 @@ interface DocumentManagerProps {
   onClearInitialSupplierForDoc?: () => void;
   initialFilterSupplierId?: string | null;
   onClearFilterSupplierId?: () => void;
+  initialDocumentToEdit?: DocumentInfo | null;
+  onClearInitialDocumentToEdit?: () => void;
   onNavigateToCustomers?: () => void;
   onNavigateToSuppliers?: () => void;
 }
@@ -87,6 +117,8 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   onClearInitialSupplierForDoc,
   initialFilterSupplierId,
   onClearFilterSupplierId,
+  initialDocumentToEdit,
+  onClearInitialDocumentToEdit,
   onNavigateToCustomers,
   onNavigateToSuppliers
 }) => {
@@ -116,7 +148,16 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   // Create / Edit Document Form state
   const [docType, setDocType] = useState<'QUOTATION' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'>('DELIVERY_NOTE');
   const [documentNoInput, setDocumentNoInput] = useState('');
-  const [issuedDateInput, setIssuedDateInput] = useState(() => new Date().toISOString().slice(0, 10));
+  const [issuedDateInput, setIssuedDateInput] = useState(() => toDateInputValue(undefined, true));
+  const [dueDateInput, setDueDateInput] = useState('');
+  const [issuedByInput, setIssuedByInput] = useState(() => currentUser.name || '');
+  const [paymentMethodInput, setPaymentMethodInput] = useState<'' | NonNullable<DocumentInfo['paymentMethod']>>('TRANSFER');
+  const [deliveryStatusInput, setDeliveryStatusInput] = useState<DeliveryStatus>('PREPARING');
+  const [deliveryCompanyInputForm, setDeliveryCompanyInputForm] = useState('');
+  const [trackingNoInputForm, setTrackingNoInputForm] = useState('');
+  const [deliveryRecipientSignedInput, setDeliveryRecipientSignedInput] = useState('');
+  const [deliveredDateInput, setDeliveredDateInput] = useState('');
+  const [deliveryNoteConfirmInput, setDeliveryNoteConfirmInput] = useState('');
   const [discountInput, setDiscountInput] = useState<number>(0);
   const [includeVat, setIncludeVat] = useState<boolean>(true);
   const [partyType, setPartyType] = useState<'CUSTOMER' | 'SUPPLIER'>('CUSTOMER');
@@ -145,7 +186,16 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   const resetFormState = () => {
     setEditingDoc(null);
     setDocumentNoInput('');
-    setIssuedDateInput(new Date().toISOString().slice(0, 10));
+    setIssuedDateInput(toDateInputValue(undefined, true));
+    setDueDateInput('');
+    setIssuedByInput(currentUser.name || '');
+    setPaymentMethodInput('TRANSFER');
+    setDeliveryStatusInput('PREPARING');
+    setDeliveryCompanyInputForm('');
+    setTrackingNoInputForm('');
+    setDeliveryRecipientSignedInput('');
+    setDeliveredDateInput('');
+    setDeliveryNoteConfirmInput('');
     setDiscountInput(0);
     setIncludeVat(true);
     setSelectedCustomerId('');
@@ -165,19 +215,23 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
 
   const canEditDocument = (doc: DocumentInfo) => {
     if (currentUser.role === 'admin' || currentUser.isMasterAdmin) return true;
-    return doc.deliveryStatus !== 'DELIVERED' && doc.deliveryStatus !== 'CANCELLED';
+    return doc.deliveryStatus !== 'CANCELLED';
   };
 
   const handleOpenEditDoc = (doc: DocumentInfo) => {
     setEditingDoc(doc);
     setDocType(doc.type);
     setDocumentNoInput(doc.documentNo);
-    const parsedDate = doc.issuedAt ? new Date(doc.issuedAt) : new Date();
-    setIssuedDateInput(
-      Number.isNaN(parsedDate.getTime())
-        ? new Date().toISOString().slice(0, 10)
-        : parsedDate.toISOString().slice(0, 10)
-    );
+    setIssuedDateInput(toDateInputValue(doc.issuedAt, true));
+    setDueDateInput(toDateInputValue(doc.dueDate, false));
+    setIssuedByInput(doc.issuedBy || currentUser.name || '');
+    setPaymentMethodInput(doc.paymentMethod || '');
+    setDeliveryStatusInput(doc.deliveryStatus || (doc.type === 'RECEIPT' ? 'DELIVERED' : 'PREPARING'));
+    setDeliveryCompanyInputForm(doc.deliveryCompany || '');
+    setTrackingNoInputForm(doc.trackingNo || '');
+    setDeliveryRecipientSignedInput(doc.deliveryRecipientSigned || '');
+    setDeliveredDateInput(toDateInputValue(doc.deliveredAt, false));
+    setDeliveryNoteConfirmInput(doc.deliveryNoteConfirm || '');
     setDiscountInput(Math.max(0, Number(doc.discount) || 0));
     setIncludeVat(Number(doc.tax) > 0);
 
@@ -314,8 +368,32 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     }
   }, [initialFilterSupplierId]);
 
+  // Handle incoming edit request from DeliveryStatusTracker / CustomerManager / SupplierManager
+  useEffect(() => {
+    if (initialDocumentToEdit) {
+      handleOpenEditDoc(initialDocumentToEdit);
+      if (onClearInitialDocumentToEdit) onClearInitialDocumentToEdit();
+    }
+  }, [initialDocumentToEdit]);
+
+  // Close full-screen Create/Edit modal on Escape key
+  useEffect(() => {
+    if (!createModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCreateModalOpen(false);
+        resetFormState();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [createModalOpen]);
+
   const handleAddItemRow = () => {
-    if (safeProds.length === 0) return;
+    if (safeProds.length === 0) {
+      handleAddCustomItemRow();
+      return;
+    }
     const firstProd = safeProds[0];
     const price = docType === 'PURCHASE_ORDER' ? firstProd.costPrice : firstProd.sellingPrice;
     setSelectedItems(prev => [
@@ -332,8 +410,33 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     ]);
   };
 
+  const handleAddCustomItemRow = () => {
+    setSelectedItems(prev => [
+      ...prev,
+      {
+        productId: '',
+        productCode: `ITEM-${prev.length + 1}`,
+        productName: '',
+        unit: 'กก.',
+        quantity: 1,
+        unitPrice: 0,
+        amount: 0
+      }
+    ]);
+  };
+
   const handleItemProductChange = (index: number, prodId: string) => {
-    if (!prodId) return;
+    if (!prodId) {
+      setSelectedItems(prev => {
+        const next = [...prev];
+        next[index] = {
+          ...next[index],
+          productId: ''
+        };
+        return next;
+      });
+      return;
+    }
     const prod = products.find(p => p.id === prodId);
     if (!prod) return;
     const price = docType === 'PURCHASE_ORDER' ? prod.costPrice : prod.sellingPrice;
@@ -347,7 +450,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
         unit: prod.unit,
         quantity: existingQty,
         unitPrice: price,
-        amount: existingQty * price
+        amount: Number((existingQty * price).toFixed(2))
       };
       return next;
     });
@@ -385,6 +488,28 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
       next[index] = {
         ...next[index],
         productName: name
+      };
+      return next;
+    });
+  };
+
+  const handleItemCodeChange = (index: number, code: string) => {
+    setSelectedItems(prev => {
+      const next = [...prev];
+      next[index] = {
+        ...next[index],
+        productCode: code
+      };
+      return next;
+    });
+  };
+
+  const handleItemUnitChange = (index: number, unit: string) => {
+    setSelectedItems(prev => {
+      const next = [...prev];
+      next[index] = {
+        ...next[index],
+        unit
       };
       return next;
     });
@@ -437,7 +562,16 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   ) => {
     setEditingDoc(null);
     setDocumentNoInput('');
-    setIssuedDateInput(new Date().toISOString().slice(0, 10));
+    setIssuedDateInput(toDateInputValue(undefined, true));
+    setDueDateInput(toDateInputValue(sourceDoc.dueDate, false));
+    setIssuedByInput(currentUser.name || sourceDoc.issuedBy || '');
+    setPaymentMethodInput(sourceDoc.paymentMethod || 'TRANSFER');
+    setDeliveryStatusInput(targetType === 'RECEIPT' ? 'DELIVERED' : 'PREPARING');
+    setDeliveryCompanyInputForm(sourceDoc.deliveryCompany || '');
+    setTrackingNoInputForm(sourceDoc.trackingNo || '');
+    setDeliveryRecipientSignedInput('');
+    setDeliveredDateInput('');
+    setDeliveryNoteConfirmInput('');
     setDiscountInput(Math.max(0, Number(sourceDoc.discount) || 0));
     setIncludeVat(Number(sourceDoc.tax) > 0);
     setDocType(targetType);
@@ -476,7 +610,16 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   const handlePoOcrCreateDelivery = (poData: ParsedPoOcrResult) => {
     setEditingDoc(null);
     setDocumentNoInput('');
-    setIssuedDateInput(new Date().toISOString().slice(0, 10));
+    setIssuedDateInput(toDateInputValue(undefined, true));
+    setDueDateInput('');
+    setIssuedByInput(currentUser.name || '');
+    setPaymentMethodInput('TRANSFER');
+    setDeliveryStatusInput('PREPARING');
+    setDeliveryCompanyInputForm('');
+    setTrackingNoInputForm('');
+    setDeliveryRecipientSignedInput('');
+    setDeliveredDateInput('');
+    setDeliveryNoteConfirmInput('');
     setDiscountInput(0);
     setIncludeVat(true);
     setDocType('DELIVERY_NOTE');
@@ -582,15 +725,39 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
       }
     }
 
-    const subtotal = Number(selectedItems.reduce((acc, i) => acc + i.amount, 0).toFixed(2));
+    const sanitizedItems = selectedItems.map((item, idx) => {
+      const qty = Math.max(1, Number(item.quantity) || 1);
+      const price = Math.max(0, Number(item.unitPrice) || 0);
+      return {
+        productCode: item.productCode.trim() || `ITEM-${idx + 1}`,
+        productName: item.productName.trim() || 'รายการสินค้า',
+        unit: item.unit.trim() || 'หน่วย',
+        quantity: qty,
+        unitPrice: price,
+        amount: Number((qty * price).toFixed(2))
+      };
+    });
+
+    const subtotal = Number(sanitizedItems.reduce((acc, i) => acc + i.amount, 0).toFixed(2));
     const discount = Math.max(0, Math.min(subtotal, Number(discountInput) || 0));
     const taxableAmount = Math.max(0, subtotal - discount);
     const tax = includeVat ? Number((taxableAmount * 0.07).toFixed(2)) : 0;
     const totalAmount = Number((taxableAmount + tax).toFixed(2));
 
     const resolvedIssuedAt = issuedDateInput
-      ? new Date(`${issuedDateInput}T${new Date().toISOString().slice(11, 19)}Z`).toISOString()
+      ? buildIsoFromDateInput(issuedDateInput, editingDoc?.issuedAt)
       : new Date().toISOString();
+
+    const resolvedDueDate = dueDateInput ? buildIsoFromDateInput(dueDateInput, editingDoc?.dueDate) : undefined;
+
+    const resolvedDeliveredAt = deliveredDateInput
+      ? buildIsoFromDateInput(deliveredDateInput, editingDoc?.deliveredAt)
+      : deliveryStatusInput === 'DELIVERED'
+      ? editingDoc?.deliveredAt || new Date().toISOString()
+      : undefined;
+
+    const resolvedPaymentMethod = paymentMethodInput || undefined;
+    const resolvedIssuedBy = issuedByInput.trim() || currentUser.name;
 
     if (editingDoc && onUpdateDocument) {
       const updatedDocument: DocumentInfo = {
@@ -607,13 +774,26 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
         recipientName: recipientName.trim() || custName.trim(),
         poReferenceNo: poReferenceNo.trim() || undefined,
         shippingMethod,
-        items: selectedItems,
+        items: sanitizedItems,
         subtotal,
         tax,
         discount,
         totalAmount,
+        paymentMethod: resolvedPaymentMethod,
+        deliveryStatus: deliveryStatusInput,
+        deliveryCompany: deliveryCompanyInputForm.trim() || undefined,
+        trackingNo: trackingNoInputForm.trim() || undefined,
+        deliveryRecipientSigned: deliveryRecipientSignedInput.trim() || undefined,
+        deliveredAt: resolvedDeliveredAt,
+        deliveredBy:
+          deliveryStatusInput === 'DELIVERED'
+            ? editingDoc.deliveredBy || currentUser.name
+            : undefined,
+        deliveryNoteConfirm: deliveryNoteConfirmInput.trim() || undefined,
         notes: notes.trim() || undefined,
-        issuedAt: resolvedIssuedAt
+        issuedBy: resolvedIssuedBy,
+        issuedAt: resolvedIssuedAt,
+        dueDate: resolvedDueDate
       };
       onUpdateDocument(updatedDocument);
       setCreateModalOpen(false);
@@ -635,6 +815,8 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
       documentNoInput.trim() ||
       `${prefix}-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(100 + Math.random() * 900)}`;
 
+    const initialDeliveryStatus = deliveryStatusInput || (docType === 'RECEIPT' ? 'DELIVERED' : 'PREPARING');
+
     onCreateDocument({
       id: `doc-${Date.now()}`,
       documentNo: docNo,
@@ -649,15 +831,23 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
       recipientName: recipientName.trim() || custName.trim(),
       poReferenceNo: poReferenceNo.trim() || undefined,
       shippingMethod: shippingMethod,
-      items: selectedItems,
+      items: sanitizedItems,
       subtotal,
       tax,
       discount,
       totalAmount,
-      deliveryStatus: docType === 'RECEIPT' ? 'DELIVERED' : 'PREPARING',
+      paymentMethod: resolvedPaymentMethod,
+      deliveryStatus: initialDeliveryStatus,
+      deliveryCompany: deliveryCompanyInputForm.trim() || undefined,
+      trackingNo: trackingNoInputForm.trim() || undefined,
+      deliveryRecipientSigned: deliveryRecipientSignedInput.trim() || undefined,
+      deliveredAt: resolvedDeliveredAt,
+      deliveredBy: initialDeliveryStatus === 'DELIVERED' ? currentUser.name : undefined,
+      deliveryNoteConfirm: deliveryNoteConfirmInput.trim() || undefined,
       notes: notes.trim() || undefined,
-      issuedBy: currentUser.name,
-      issuedAt: resolvedIssuedAt
+      issuedBy: resolvedIssuedBy,
+      issuedAt: resolvedIssuedAt,
+      dueDate: resolvedDueDate
     });
 
     setCreateModalOpen(false);
@@ -1134,599 +1324,710 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
         )}
       </div>
 
-      {/* Create / Edit Commercial Document Modal (Customer or Supplier Linker) */}
-      {createModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#23311D]/60 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-[#E6E2D6] my-8 text-xs">
-            <div className="flex justify-between items-center pb-3 border-b border-[#E6E2D6]">
-              <h3 className="font-bold text-[#263E1A] text-base flex items-center gap-2">
-                {editingDoc ? (
-                  <Edit3 className="w-5 h-5 text-[#8B5E34]" />
-                ) : (
-                  <FileText className="w-5 h-5 text-[#5A8F3E]" />
-                )}
-                <span>
-                  {editingDoc
-                    ? `แก้ไขเอกสารการค้า (${editingDoc.documentNo})`
-                    : 'ออกเอกสารการค้า KAEN GREEN (เชื่อมโยงลูกค้า / ผู้จัดส่งสินค้า Supplier)'}
-                </span>
-              </h3>
-              <button
-                onClick={() => {
-                  setCreateModalOpen(false);
-                  resetFormState();
-                }}
-              >
-                <X className="w-4 h-4 text-[#8B5E34]" />
-              </button>
-            </div>
+      {/* Full-Screen Portal Create / Edit Commercial Document Modal (Zero Edge Clipping) */}
+      {createModalOpen &&
+        (() => {
+          const liveSubtotal = Number(selectedItems.reduce((acc, i) => acc + i.amount, 0).toFixed(2));
+          const liveDiscount = Math.max(0, Math.min(liveSubtotal, Number(discountInput) || 0));
+          const liveTaxable = Math.max(0, liveSubtotal - liveDiscount);
+          const liveTax = includeVat ? Number((liveTaxable * 0.07).toFixed(2)) : 0;
+          const liveTotal = Number((liveTaxable + liveTax).toFixed(2));
 
-            <form onSubmit={handleCreateSubmit} className="space-y-4 mt-4">
-              {/* Document No & Issue Date Row */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#FAF8F3] p-3 rounded-xl border border-[#E6E2D6]">
-                <div>
-                  <label className="font-semibold text-[#23311D] block mb-1">
-                    เลขที่เอกสาร {editingDoc ? '*' : '(เว้นว่างเพื่อรันอัตโนมัติ)'}
-                  </label>
-                  <input
-                    type="text"
-                    required={Boolean(editingDoc)}
-                    placeholder="เช่น DO-202612-101"
-                    value={documentNoInput}
-                    onChange={e => setDocumentNoInput(e.target.value)}
-                    className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg font-mono focus:outline-none focus:border-[#5A8F3E]"
-                  />
-                </div>
-                <div>
-                  <label className="font-semibold text-[#23311D] block mb-1">วันที่ออกเอกสาร</label>
-                  <input
-                    type="date"
-                    value={issuedDateInput}
-                    onChange={e => setIssuedDateInput(e.target.value)}
-                    className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg font-mono focus:outline-none focus:border-[#5A8F3E]"
-                  />
-                </div>
-              </div>
-              {/* Step 1: Document Type */}
-              <div>
-                <label className="font-semibold text-[#23311D] block mb-1.5">1. เลือกประเภทเอกสารการค้า</label>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setDocType('QUOTATION')}
-                    className={`p-2 rounded-xl border font-medium text-center transition-colors ${
-                      docType === 'QUOTATION'
-                        ? 'bg-[#5A8F3E] text-white border-[#5A8F3E]'
-                        : 'bg-[#F7F5EF] text-[#23311D] border-[#E6E2D6]'
-                    }`}
-                  >
-                    ใบเสนอราคา (QT)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDocType('DELIVERY_NOTE')}
-                    className={`p-2 rounded-xl border font-medium text-center transition-colors ${
-                      docType === 'DELIVERY_NOTE'
-                        ? 'bg-[#5A8F3E] text-white border-[#5A8F3E]'
-                        : 'bg-[#F7F5EF] text-[#23311D] border-[#E6E2D6]'
-                    }`}
-                  >
-                    ใบส่งของ (DO)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDocType('BILLING_NOTE')}
-                    className={`p-2 rounded-xl border font-medium text-center transition-colors ${
-                      docType === 'BILLING_NOTE'
-                        ? 'bg-[#5A8F3E] text-white border-[#5A8F3E]'
-                        : 'bg-[#F7F5EF] text-[#23311D] border-[#E6E2D6]'
-                    }`}
-                  >
-                    ใบแจ้งหนี้ / วางบิล (INV)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDocType('RECEIPT')}
-                    className={`p-2 rounded-xl border font-medium text-center transition-colors ${
-                      docType === 'RECEIPT'
-                        ? 'bg-[#5A8F3E] text-white border-[#5A8F3E]'
-                        : 'bg-[#F7F5EF] text-[#23311D] border-[#E6E2D6]'
-                    }`}
-                  >
-                    ใบเสร็จรับเงิน (REC)
-                  </button>
+          const editorModal = (
+            <div
+              className="fixed inset-0 z-[100] w-screen h-[100dvh] bg-[#23311D]/80 backdrop-blur-sm p-0 sm:p-3 flex items-center justify-center overflow-hidden"
+              role="dialog"
+              aria-modal="true"
+              aria-label={editingDoc ? `แก้ไขเอกสาร ${editingDoc.documentNo}` : 'ออกเอกสารการค้าใหม่'}
+            >
+              <form
+                onSubmit={handleCreateSubmit}
+                className="bg-white w-full h-full sm:h-[calc(100dvh-1.5rem)] sm:max-w-6xl sm:rounded-2xl border border-[#E6E2D6] shadow-2xl flex flex-col overflow-hidden text-xs"
+              >
+                {/* Sticky Header */}
+                <div className="shrink-0 bg-[#FAF8F3] border-b border-[#E6E2D6] px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {editingDoc ? (
+                      <Edit3 className="w-5 h-5 text-[#8B5E34] shrink-0" />
+                    ) : (
+                      <FileText className="w-5 h-5 text-[#5A8F3E] shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="font-bold text-[#263E1A] text-sm sm:text-base truncate">
+                          {editingDoc
+                            ? `แก้ไขเอกสารการค้า (${editingDoc.documentNo})`
+                            : 'ออกเอกสารการค้า KAEN GREEN ใหม่'}
+                        </h3>
+                        <span className="text-[11px] font-semibold text-[#5A8F3E] bg-white border border-[#E6E2D6] px-2 py-0.5 rounded-md">
+                          {getDocTypeLabelTH(docType)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#6B665B] hidden sm:block">
+                        แก้ไขได้ครบทุกหมวดหมู่เอกสาร ทั้งวันที่ รายละเอียดลูกค้า/Supplier การชำระเงิน การจัดส่ง รายการสินค้า และ VAT 7%
+                      </p>
+                    </div>
+                  </div>
+
                   <button
                     type="button"
                     onClick={() => {
-                      setDocType('PURCHASE_ORDER');
-                      setPartyType('SUPPLIER');
+                      setCreateModalOpen(false);
+                      resetFormState();
                     }}
-                    className={`p-2 rounded-xl border font-medium text-center transition-colors ${
-                      docType === 'PURCHASE_ORDER'
-                        ? 'bg-[#5A8F3E] text-white border-[#5A8F3E]'
-                        : 'bg-[#F7F5EF] text-[#23311D] border-[#E6E2D6]'
-                    }`}
+                    className="p-2 text-[#8B5E34] hover:text-[#23311D] hover:bg-white rounded-xl border border-transparent hover:border-[#E6E2D6] shrink-0"
+                    title="ปิดหน้าต่าง (Esc)"
                   >
-                    สั่งซื้อ/รับ Supplier (PO)
-                  </button>
-                </div>
-              </div>
-
-              {/* Step 2: Party Selector (Customer OR Supplier) */}
-              <div className="bg-[#FAF8F3] p-4 rounded-xl border border-[#E6E2D6] space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <label className="font-bold text-[#263E1A] flex items-center gap-1.5">
-                    {partyType === 'SUPPLIER' ? (
-                      <Factory className="w-4 h-4 text-[#8B5E34]" />
-                    ) : (
-                      <Building2 className="w-4 h-4 text-[#5A8F3E]" />
-                    )}
-                    <span>2. ประเภทคู่ค้าและดึงข้อมูลจากฐานข้อมูล</span>
-                  </label>
-
-                  <div className="flex bg-white p-0.5 rounded-lg border border-[#E6E2D6]">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPartyType('CUSTOMER');
-                        setSelectedSupplierId('');
-                      }}
-                      className={`px-3 py-1 rounded-md font-medium transition-colors ${
-                        partyType === 'CUSTOMER' ? 'bg-[#5A8F3E] text-white' : 'text-[#6B665B]'
-                      }`}
-                    >
-                      ลูกค้า / ผู้รับสินค้า
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPartyType('SUPPLIER');
-                        setSelectedCustomerId('');
-                      }}
-                      className={`px-3 py-1 rounded-md font-medium transition-colors ${
-                        partyType === 'SUPPLIER' ? 'bg-[#8B5E34] text-white' : 'text-[#6B665B]'
-                      }`}
-                    >
-                      ผู้จัดส่งสินค้า (Supplier)
-                    </button>
-                  </div>
-                </div>
-
-                {partyType === 'CUSTOMER' ? (
-                  <select
-                    value={selectedCustomerId}
-                    onChange={e => handleSelectCustomerDropdown(e.target.value)}
-                    className="w-full p-2.5 bg-white border border-[#5A8F3E] rounded-xl font-medium text-[#23311D] focus:outline-none"
-                  >
-                    <option value="">-- กรอกข้อมูลลูกค้าใหม่ หรือ เลือกจากรายชื่อลูกค้าในระบบ ({safeCustomers.length} ราย) --</option>
-                    {safeCustomers.map(c => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} {c.recipientName ? `· ผู้รับสินค้า: ${c.recipientName}` : ''} {c.phone ? `(${c.phone})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <select
-                    value={selectedSupplierId}
-                    onChange={e => handleSelectSupplierDropdown(e.target.value)}
-                    className="w-full p-2.5 bg-white border border-[#8B5E34] rounded-xl font-medium text-[#23311D] focus:outline-none"
-                  >
-                    <option value="">-- กรอกผู้จัดส่งใหม่ หรือ เลือกจากรายชื่อ Supplier ({safeSuppliers.length} ราย) --</option>
-                    {safeSuppliers.map(s => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} {s.contactName ? `· ผู้ติดต่อ: ${s.contactName}` : ''} {s.phone ? `(${s.phone})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <div>
-                    <label className="font-semibold text-[#23311D] block mb-1">
-                      {partyType === 'SUPPLIER'
-                        ? 'ชื่อผู้จัดส่งสินค้า / ฟาร์ม / บริษัท (Supplier) *'
-                        : 'ชื่อลูกค้า / โรงแรม / ร้านอาหาร *'}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      placeholder={
-                        partyType === 'SUPPLIER'
-                          ? 'เช่น วิสาหกิจชุมชนผักปลอดภัยไทขอนแก่น'
-                          : 'เช่น โรงแรม Ad Lib Khon Kaen'
-                      }
-                      value={custName}
-                      onChange={e => setCustName(e.target.value)}
-                      className="w-full p-2.5 bg-white border border-[#E6E2D6] rounded-xl focus:outline-none focus:border-[#5A8F3E]"
-                    />
-                  </div>
-                  <div>
-                    <label className="font-semibold text-[#23311D] block mb-1">
-                      {partyType === 'SUPPLIER' ? 'ชื่อผู้ติดต่อ / พนักงานจัดส่ง' : 'ชื่อผู้รับสินค้า / ผู้รับมอบสินค้า'}
-                    </label>
-                    <input
-                      type="text"
-                      placeholder={partyType === 'SUPPLIER' ? 'เช่น คุณสุชาติ แสนดี' : 'เช่น เชฟกิตติ / แผนกจัดซื้อ'}
-                      value={recipientName}
-                      onChange={e => setRecipientName(e.target.value)}
-                      className="w-full p-2.5 bg-white border border-[#E6E2D6] rounded-xl focus:outline-none focus:border-[#5A8F3E]"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="font-semibold text-[#23311D] block mb-1">เบอร์โทรศัพท์</label>
-                    <input
-                      type="tel"
-                      placeholder="เช่น 082-369-2868"
-                      value={custPhone}
-                      onChange={e => setCustPhone(e.target.value)}
-                      className="w-full p-2.5 bg-white border border-[#E6E2D6] rounded-xl font-mono focus:outline-none focus:border-[#5A8F3E]"
-                    />
-                  </div>
-                  <div>
-                    <label className="font-semibold text-[#23311D] block mb-1">เลขประจำตัวผู้เสียภาษี</label>
-                    <input
-                      type="text"
-                      placeholder="เช่น 0405562001234"
-                      value={custTaxId}
-                      onChange={e => setCustTaxId(e.target.value)}
-                      className="w-full p-2.5 bg-white border border-[#E6E2D6] rounded-xl font-mono focus:outline-none focus:border-[#5A8F3E]"
-                    />
-                  </div>
-                  <div>
-                    <label className="font-semibold text-[#23311D] block mb-1">วิธีการจัดส่ง</label>
-                    <select
-                      value={shippingMethod}
-                      onChange={e => setShippingMethod(e.target.value as ShippingMethod)}
-                      className="w-full p-2.5 bg-white border border-[#E6E2D6] rounded-xl font-medium text-[#23311D]"
-                    >
-                      <option value="แก่นกรีนส่งเอง">แก่นกรีนส่งเอง</option>
-                      <option value="ขนส่งเอกชน">ขนส่งเอกชน</option>
-                      <option value="ลูกค้ารับเอง">ลูกค้ารับเอง / รับหน้าฟาร์ม</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="font-semibold text-[#23311D] block mb-1">
-                    {partyType === 'SUPPLIER' ? 'ที่อยู่จัดส่งสินค้า / สถานที่รับ-ส่ง (Supplier)' : 'ที่อยู่จัดส่ง / ที่อยู่ออกบิล'}
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="ถนนศรีจันทร์ ต.ในเมือง อ.เมือง จ.ขอนแก่น 40000"
-                    value={custAddress}
-                    onChange={e => setCustAddress(e.target.value)}
-                    className="w-full p-2.5 bg-white border border-[#E6E2D6] rounded-xl focus:outline-none focus:border-[#5A8F3E]"
-                  />
-                </div>
-
-                {partyType === 'CUSTOMER' && !selectedCustomerId && custName.trim() !== '' && (
-                  <label className="flex items-center gap-2 pt-1 cursor-pointer text-[#263E1A] font-medium">
-                    <input
-                      type="checkbox"
-                      checked={saveNewCustomerToCrm}
-                      onChange={e => setSaveNewCustomerToCrm(e.target.checked)}
-                      className="rounded accent-[#5A8F3E]"
-                    />
-                    <span>บันทึกข้อมูลลูกค้าและผู้รับสินค้ารายนี้เข้าสู่เมนู &ldquo;ลูกค้า / ผู้รับสินค้า&rdquo; อัตโนมัติ</span>
-                  </label>
-                )}
-
-                {partyType === 'SUPPLIER' && !selectedSupplierId && custName.trim() !== '' && (
-                  <label className="flex items-center gap-2 pt-1 cursor-pointer text-[#263E1A] font-medium">
-                    <input
-                      type="checkbox"
-                      checked={saveNewSupplierToCrm}
-                      onChange={e => setSaveNewSupplierToCrm(e.target.checked)}
-                      className="rounded accent-[#5A8F3E]"
-                    />
-                    <span>บันทึกข้อมูลผู้จัดส่งและที่อยู่จัดส่งเข้าสู่เมนู &ldquo;ผู้จัดส่งสินค้า (Supplier)&rdquo; อัตโนมัติ</span>
-                  </label>
-                )}
-              </div>
-
-              {/* Step 3: Items */}
-              <div>
-                <div className="flex justify-between items-center mb-2">
-                  <label className="font-semibold text-[#263E1A]">3. รายการสินค้าในเอกสาร</label>
-                  <button
-                    type="button"
-                    onClick={handleAddItemRow}
-                    className="text-[#5A8F3E] font-semibold hover:underline flex items-center gap-1"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>เพิ่มรายการสินค้า</span>
+                    <X className="w-5 h-5" />
                   </button>
                 </div>
 
-                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                  {selectedItems.map((item, idx) => (
-                    <div
-                      key={idx}
-                      className="flex flex-col sm:flex-row sm:items-center gap-2 bg-[#F7F5EF] p-2.5 rounded-xl border border-[#E6E2D6]"
-                    >
-                      <div className="flex-1 min-w-0 space-y-1">
-                        <select
-                          value={item.productId}
-                          onChange={e => handleItemProductChange(idx, e.target.value)}
-                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg text-xs font-medium"
-                        >
-                          {!item.productId && (
-                            <option value="">
-                              [กำหนดเอง] {item.productName} ({item.unit})
-                            </option>
-                          )}
-                          {products.map(p => (
-                            <option key={p.id} value={p.id}>
-                              [{p.code}] {p.name} (฿{docType === 'PURCHASE_ORDER' ? p.costPrice : p.sellingPrice})
-                            </option>
-                          ))}
-                        </select>
-                        {!item.productId && (
-                          <input
-                            type="text"
-                            value={item.productName}
-                            onChange={e => handleItemNameChange(idx, e.target.value)}
-                            placeholder="แก้ไขชื่อรายการสินค้า..."
-                            className="w-full px-2 py-1 bg-white border border-[#E6E2D6] rounded-lg text-[11px]"
-                          />
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <div className="flex flex-col">
-                          <span className="text-[10px] text-[#6B665B] px-0.5">จำนวน</span>
-                          <input
-                            type="number"
-                            min="1"
-                            value={item.quantity}
-                            onChange={e => handleItemQtyChange(idx, parseInt(e.target.value) || 1)}
-                            className="w-16 p-1.5 text-center bg-white border border-[#E6E2D6] rounded-lg font-bold font-mono tabular-nums"
-                          />
-                        </div>
-
-                        <div className="flex flex-col">
-                          <span className="text-[10px] text-[#6B665B] px-0.5">ราคา/หน่วย</span>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            value={item.unitPrice}
-                            onChange={e => handleItemUnitPriceChange(idx, parseFloat(e.target.value) || 0)}
-                            className="w-20 p-1.5 text-right bg-white border border-[#E6E2D6] rounded-lg font-mono tabular-nums"
-                          />
-                        </div>
-
-                        <div className="w-20 text-right pt-3.5 font-bold text-[#5A8F3E] font-mono tabular-nums">
-                          ฿{item.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                        </div>
-
+                {/* Scrollable Body */}
+                <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-5">
+                  {/* Section 1: Category & Document Dates / Core Details */}
+                  <div className="bg-[#FAF8F3] p-4 rounded-xl border border-[#E6E2D6] space-y-4">
+                    <div>
+                      <label className="font-bold text-[#263E1A] flex items-center gap-1.5 mb-2">
+                        <Calendar className="w-4 h-4 text-[#5A8F3E]" />
+                        <span>1. หมวดหมู่เอกสาร เลขที่เอกสาร และวันที่ทั้งหมด</span>
+                      </label>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
                         <button
                           type="button"
-                          onClick={() => handleRemoveItemRow(idx)}
-                          className="p-1.5 mt-3.5 text-[#8B5E34] hover:text-[#DC2626]"
-                          title="ลบรายการนี้"
+                          onClick={() => setDocType('QUOTATION')}
+                          className={`p-2 rounded-xl border font-medium text-center transition-colors ${
+                            docType === 'QUOTATION'
+                              ? 'bg-[#5A8F3E] text-white border-[#5A8F3E]'
+                              : 'bg-white text-[#23311D] border-[#E6E2D6] hover:bg-[#F7F5EF]'
+                          }`}
                         >
-                          <X className="w-4 h-4" />
+                          ใบเสนอราคา (QT)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDocType('DELIVERY_NOTE')}
+                          className={`p-2 rounded-xl border font-medium text-center transition-colors ${
+                            docType === 'DELIVERY_NOTE'
+                              ? 'bg-[#5A8F3E] text-white border-[#5A8F3E]'
+                              : 'bg-white text-[#23311D] border-[#E6E2D6] hover:bg-[#F7F5EF]'
+                          }`}
+                        >
+                          ใบส่งของ (DO)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDocType('BILLING_NOTE')}
+                          className={`p-2 rounded-xl border font-medium text-center transition-colors ${
+                            docType === 'BILLING_NOTE'
+                              ? 'bg-[#5A8F3E] text-white border-[#5A8F3E]'
+                              : 'bg-white text-[#23311D] border-[#E6E2D6] hover:bg-[#F7F5EF]'
+                          }`}
+                        >
+                          ใบแจ้งหนี้ / วางบิล (INV)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDocType('RECEIPT');
+                            if (!editingDoc) setDeliveryStatusInput('DELIVERED');
+                          }}
+                          className={`p-2 rounded-xl border font-medium text-center transition-colors ${
+                            docType === 'RECEIPT'
+                              ? 'bg-[#5A8F3E] text-white border-[#5A8F3E]'
+                              : 'bg-white text-[#23311D] border-[#E6E2D6] hover:bg-[#F7F5EF]'
+                          }`}
+                        >
+                          ใบเสร็จรับเงิน (REC)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDocType('PURCHASE_ORDER');
+                            setPartyType('SUPPLIER');
+                          }}
+                          className={`p-2 rounded-xl border font-medium text-center transition-colors ${
+                            docType === 'PURCHASE_ORDER'
+                              ? 'bg-[#5A8F3E] text-white border-[#5A8F3E]'
+                              : 'bg-white text-[#23311D] border-[#E6E2D6] hover:bg-[#F7F5EF]'
+                          }`}
+                        >
+                          ใบสั่งซื้อ Supplier (PO)
                         </button>
                       </div>
                     </div>
-                  ))}
-                </div>
 
-                {/* Live Totals, VAT Mode & Discount Bar */}
-                {(() => {
-                  const liveSubtotal = Number(selectedItems.reduce((acc, i) => acc + i.amount, 0).toFixed(2));
-                  const liveDiscount = Math.max(0, Math.min(liveSubtotal, Number(discountInput) || 0));
-                  const liveTaxable = Math.max(0, liveSubtotal - liveDiscount);
-                  const liveTax = includeVat ? Number((liveTaxable * 0.07).toFixed(2)) : 0;
-                  const liveTotal = Number((liveTaxable + liveTax).toFixed(2));
-                  return (
-                    <div className="mt-3 p-3 rounded-xl bg-[#FAF8F3] border border-[#E6E2D6] space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-2">
-                          <label className="font-semibold text-[#23311D]">ภาษีมูลค่าเพิ่ม (VAT):</label>
-                          <div className="inline-flex bg-white p-0.5 rounded-lg border border-[#E6E2D6]">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">
+                          เลขที่เอกสาร {editingDoc ? '*' : '(เว้นว่างรันอัตโนมัติ)'}
+                        </label>
+                        <input
+                          type="text"
+                          required={Boolean(editingDoc)}
+                          placeholder="เช่น DO-202612-101"
+                          value={documentNoInput}
+                          onChange={e => setDocumentNoInput(e.target.value)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg font-mono focus:outline-none focus:border-[#5A8F3E]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">วันที่ออกเอกสาร *</label>
+                        <input
+                          type="date"
+                          required
+                          value={issuedDateInput}
+                          onChange={e => setIssuedDateInput(e.target.value)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg font-mono focus:outline-none focus:border-[#5A8F3E]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">
+                          {docType === 'QUOTATION'
+                            ? 'วันหมดอายุยืนราคา'
+                            : docType === 'PURCHASE_ORDER' || docType === 'DELIVERY_NOTE'
+                            ? 'วันกำหนดส่งมอบ'
+                            : 'วันครบกำหนดชำระ'}
+                        </label>
+                        <input
+                          type="date"
+                          value={dueDateInput}
+                          onChange={e => setDueDateInput(e.target.value)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg font-mono focus:outline-none focus:border-[#5A8F3E]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">ผู้ออกเอกสาร / ผู้จัดทำ</label>
+                        <input
+                          type="text"
+                          placeholder={currentUser.name}
+                          value={issuedByInput}
+                          onChange={e => setIssuedByInput(e.target.value)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg focus:outline-none focus:border-[#5A8F3E]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">เลขที่ใบ PO อ้างอิง</label>
+                        <input
+                          type="text"
+                          placeholder="เช่น PO-2026-0088"
+                          value={poReferenceNo}
+                          onChange={e => setPoReferenceNo(e.target.value)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg font-mono focus:outline-none focus:border-[#5A8F3E]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Section 2: Party Selector (Customer OR Supplier) */}
+                  <div className="bg-[#FAF8F3] p-4 rounded-xl border border-[#E6E2D6] space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <label className="font-bold text-[#263E1A] flex items-center gap-1.5">
+                        {partyType === 'SUPPLIER' ? (
+                          <Factory className="w-4 h-4 text-[#8B5E34]" />
+                        ) : (
+                          <Building2 className="w-4 h-4 text-[#5A8F3E]" />
+                        )}
+                        <span>2. ข้อมูลลูกค้า / ผู้รับสินค้า หรือ ผู้จัดส่งสินค้า (Supplier)</span>
+                      </label>
+
+                      <div className="flex bg-white p-0.5 rounded-lg border border-[#E6E2D6] self-start sm:self-auto">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPartyType('CUSTOMER');
+                            setSelectedSupplierId('');
+                          }}
+                          className={`px-3 py-1 rounded-md font-medium transition-colors ${
+                            partyType === 'CUSTOMER' ? 'bg-[#5A8F3E] text-white' : 'text-[#6B665B]'
+                          }`}
+                        >
+                          ลูกค้า / ผู้รับสินค้า
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPartyType('SUPPLIER');
+                            setSelectedCustomerId('');
+                          }}
+                          className={`px-3 py-1 rounded-md font-medium transition-colors ${
+                            partyType === 'SUPPLIER' ? 'bg-[#8B5E34] text-white' : 'text-[#6B665B]'
+                          }`}
+                        >
+                          ผู้จัดส่งสินค้า (Supplier)
+                        </button>
+                      </div>
+                    </div>
+
+                    {partyType === 'CUSTOMER' ? (
+                      <select
+                        value={selectedCustomerId}
+                        onChange={e => handleSelectCustomerDropdown(e.target.value)}
+                        className="w-full p-2.5 bg-white border border-[#5A8F3E] rounded-xl font-medium text-[#23311D] focus:outline-none"
+                      >
+                        <option value="">-- กรอกข้อมูลลูกค้าเอง หรือ เลือกจากรายชื่อลูกค้าในระบบ ({safeCustomers.length} ราย) --</option>
+                        {safeCustomers.map(c => (
+                          <option key={c.id} value={c.id}>
+                            {c.name} {c.recipientName ? `· ผู้รับสินค้า: ${c.recipientName}` : ''} {c.phone ? `(${c.phone})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <select
+                        value={selectedSupplierId}
+                        onChange={e => handleSelectSupplierDropdown(e.target.value)}
+                        className="w-full p-2.5 bg-white border border-[#8B5E34] rounded-xl font-medium text-[#23311D] focus:outline-none"
+                      >
+                        <option value="">-- กรอกผู้จัดส่งเอง หรือ เลือกจากรายชื่อ Supplier ({safeSuppliers.length} ราย) --</option>
+                        {safeSuppliers.map(s => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} {s.contactName ? `· ผู้ติดต่อ: ${s.contactName}` : ''} {s.phone ? `(${s.phone})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">
+                          {partyType === 'SUPPLIER'
+                            ? 'ชื่อผู้จัดส่ง / ฟาร์ม / บริษัท (Supplier) *'
+                            : 'ชื่อลูกค้า / โรงแรม / ร้านอาหาร *'}
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          placeholder={
+                            partyType === 'SUPPLIER'
+                              ? 'เช่น วิสาหกิจชุมชนผักปลอดภัยไทขอนแก่น'
+                              : 'เช่น โรงแรม Ad Lib Khon Kaen'
+                          }
+                          value={custName}
+                          onChange={e => setCustName(e.target.value)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg focus:outline-none focus:border-[#5A8F3E]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">
+                          {partyType === 'SUPPLIER' ? 'ชื่อผู้ติดต่อ / พนักงานจัดส่ง' : 'ชื่อผู้รับสินค้า / ผู้รับมอบ'}
+                        </label>
+                        <input
+                          type="text"
+                          placeholder={partyType === 'SUPPLIER' ? 'เช่น คุณสุชาติ แสนดี' : 'เช่น เชฟกิตติ / แผนกจัดซื้อ'}
+                          value={recipientName}
+                          onChange={e => setRecipientName(e.target.value)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg focus:outline-none focus:border-[#5A8F3E]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">เบอร์โทรศัพท์</label>
+                        <input
+                          type="tel"
+                          placeholder="เช่น 082-369-2868"
+                          value={custPhone}
+                          onChange={e => setCustPhone(e.target.value)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg font-mono focus:outline-none focus:border-[#5A8F3E]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">เลขประจำตัวผู้เสียภาษี</label>
+                        <input
+                          type="text"
+                          placeholder="เช่น 0405562001234"
+                          value={custTaxId}
+                          onChange={e => setCustTaxId(e.target.value)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg font-mono focus:outline-none focus:border-[#5A8F3E]"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="font-semibold text-[#23311D] block mb-1">
+                        {partyType === 'SUPPLIER' ? 'ที่อยู่จัดส่งสินค้า / สถานที่รับ-ส่ง (Supplier)' : 'ที่อยู่จัดส่ง / ที่อยู่ออกบิล'}
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="ถนนศรีจันทร์ ต.ในเมือง อ.เมือง จ.ขอนแก่น 40000"
+                        value={custAddress}
+                        onChange={e => setCustAddress(e.target.value)}
+                        className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg focus:outline-none focus:border-[#5A8F3E]"
+                      />
+                    </div>
+
+                    {!editingDoc && partyType === 'CUSTOMER' && !selectedCustomerId && custName.trim() !== '' && (
+                      <label className="flex items-center gap-2 pt-1 cursor-pointer text-[#263E1A] font-medium">
+                        <input
+                          type="checkbox"
+                          checked={saveNewCustomerToCrm}
+                          onChange={e => setSaveNewCustomerToCrm(e.target.checked)}
+                          className="rounded accent-[#5A8F3E]"
+                        />
+                        <span>บันทึกข้อมูลลูกค้าและผู้รับสินค้ารายนี้เข้าสู่เมนู &ldquo;ลูกค้า / ผู้รับสินค้า&rdquo; อัตโนมัติ</span>
+                      </label>
+                    )}
+
+                    {!editingDoc && partyType === 'SUPPLIER' && !selectedSupplierId && custName.trim() !== '' && (
+                      <label className="flex items-center gap-2 pt-1 cursor-pointer text-[#263E1A] font-medium">
+                        <input
+                          type="checkbox"
+                          checked={saveNewSupplierToCrm}
+                          onChange={e => setSaveNewSupplierToCrm(e.target.checked)}
+                          className="rounded accent-[#5A8F3E]"
+                        />
+                        <span>บันทึกข้อมูลผู้จัดส่งและที่อยู่จัดส่งเข้าสู่เมนู &ldquo;ผู้จัดส่งสินค้า (Supplier)&rdquo; อัตโนมัติ</span>
+                      </label>
+                    )}
+                  </div>
+
+                  {/* Section 3: Payment & Delivery Details */}
+                  <div className="bg-[#FAF8F3] p-4 rounded-xl border border-[#E6E2D6] space-y-3">
+                    <label className="font-bold text-[#263E1A] flex items-center gap-1.5">
+                      <Truck className="w-4 h-4 text-[#5A8F3E]" />
+                      <span>3. การชำระเงิน สถานะ และรายละเอียดการจัดส่ง</span>
+                    </label>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">วิธีชำระเงิน</label>
+                        <select
+                          value={paymentMethodInput}
+                          onChange={e =>
+                            setPaymentMethodInput(
+                              e.target.value as '' | NonNullable<DocumentInfo['paymentMethod']>
+                            )
+                          }
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg font-medium text-[#23311D]"
+                        >
+                          <option value="TRANSFER">โอนเงินผ่านธนาคาร</option>
+                          <option value="PROMPTPAY">พร้อมเพย์ (PromptPay)</option>
+                          <option value="CASH">เงินสด</option>
+                          <option value="CREDIT">เครดิต / วางบิล</option>
+                          <option value="">ไม่ระบุ</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">วิธีการจัดส่ง</label>
+                        <select
+                          value={shippingMethod}
+                          onChange={e => setShippingMethod(e.target.value as ShippingMethod)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg font-medium text-[#23311D]"
+                        >
+                          <option value="แก่นกรีนส่งเอง">แก่นกรีนส่งเอง</option>
+                          <option value="ขนส่งเอกชน">ขนส่งเอกชน</option>
+                          <option value="ลูกค้ารับเอง">ลูกค้ารับเอง / รับหน้าฟาร์ม</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">สถานะจัดส่ง / สถานะเอกสาร</label>
+                        <select
+                          value={deliveryStatusInput}
+                          onChange={e => setDeliveryStatusInput(e.target.value as DeliveryStatus)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg font-medium text-[#23311D]"
+                        >
+                          <option value="PREPARING">กำลังเตรียมสินค้า (Preparing)</option>
+                          <option value="IN_TRANSIT">กำลังจัดส่ง (In Transit)</option>
+                          <option value="DELIVERED">จัดส่งสำเร็จ / เสร็จสมบูรณ์ (Delivered)</option>
+                          <option value="CANCELLED">ยกเลิกเอกสาร (Cancelled)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">วันที่ส่งมอบจริง</label>
+                        <input
+                          type="date"
+                          value={deliveredDateInput}
+                          onChange={e => setDeliveredDateInput(e.target.value)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg font-mono focus:outline-none focus:border-[#5A8F3E]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">ผู้ให้บริการขนส่ง</label>
+                        <input
+                          type="text"
+                          placeholder="เช่น รถห้องเย็น KAEN GREEN"
+                          value={deliveryCompanyInputForm}
+                          onChange={e => setDeliveryCompanyInputForm(e.target.value)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg focus:outline-none focus:border-[#5A8F3E]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">เลขพัสดุ / ทะเบียนรถ</label>
+                        <input
+                          type="text"
+                          placeholder="เช่น กข-1234 ขอนแก่น"
+                          value={trackingNoInputForm}
+                          onChange={e => setTrackingNoInputForm(e.target.value)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg font-mono focus:outline-none focus:border-[#5A8F3E]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">ผู้เซ็นรับมอบสินค้า</label>
+                        <input
+                          type="text"
+                          placeholder="ชื่อผู้เซ็นรับสินค้า (ถ้ามี)"
+                          value={deliveryRecipientSignedInput}
+                          onChange={e => setDeliveryRecipientSignedInput(e.target.value)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg focus:outline-none focus:border-[#5A8F3E]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-[#23311D] block mb-1">หมายเหตุการส่งมอบ</label>
+                        <input
+                          type="text"
+                          placeholder="เช่น ส่งครบถ้วน ตรวจรับเรียบร้อย"
+                          value={deliveryNoteConfirmInput}
+                          onChange={e => setDeliveryNoteConfirmInput(e.target.value)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg focus:outline-none focus:border-[#5A8F3E]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Section 4: Editable Line Items */}
+                  <div className="bg-white rounded-xl border border-[#E6E2D6] p-4 space-y-3">
+                    <div className="flex flex-wrap justify-between items-center gap-2">
+                      <label className="font-bold text-[#263E1A]">
+                        4. รายการสินค้าในเอกสาร ({selectedItems.length} รายการ)
+                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleAddItemRow}
+                          className="px-3 py-1.5 bg-[#5A8F3E] hover:bg-[#436E2C] text-white rounded-lg font-semibold flex items-center gap-1"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>เพิ่มสินค้าจากคลัง</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleAddCustomItemRow}
+                          className="px-3 py-1.5 bg-[#FAF8F3] hover:bg-[#EFECE2] text-[#8B5E34] border border-[#E6E2D6] rounded-lg font-semibold flex items-center gap-1"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>เพิ่มรายการกำหนดเอง</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      {selectedItems.map((item, idx) => (
+                        <div
+                          key={idx}
+                          className="grid grid-cols-1 lg:grid-cols-12 gap-2 items-end bg-[#F7F5EF] p-3 rounded-xl border border-[#E6E2D6]"
+                        >
+                          <div className="lg:col-span-2">
+                            <span className="text-[10px] text-[#6B665B] block mb-0.5">รหัสสินค้า</span>
+                            <input
+                              type="text"
+                              value={item.productCode}
+                              onChange={e => handleItemCodeChange(idx, e.target.value)}
+                              placeholder="รหัส"
+                              className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg font-mono text-xs"
+                            />
+                          </div>
+
+                          <div className="lg:col-span-4 space-y-1">
+                            <span className="text-[10px] text-[#6B665B] block">เลือกจากคลัง / แก้ไขชื่อรายการสินค้า</span>
+                            <select
+                              value={item.productId}
+                              onChange={e => handleItemProductChange(idx, e.target.value)}
+                              className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg text-xs font-medium"
+                            >
+                              <option value="">-- กำหนดชื่อสินค้าเอง --</option>
+                              {products.map(p => (
+                                <option key={p.id} value={p.id}>
+                                  [{p.code}] {p.name} (฿{docType === 'PURCHASE_ORDER' ? p.costPrice : p.sellingPrice})
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="text"
+                              value={item.productName}
+                              onChange={e => handleItemNameChange(idx, e.target.value)}
+                              placeholder="ระบุหรือแก้ไขชื่อรายการสินค้า..."
+                              className="w-full px-2 py-1.5 bg-white border border-[#E6E2D6] rounded-lg text-xs"
+                            />
+                          </div>
+
+                          <div className="grid grid-cols-3 lg:col-span-4 gap-2">
+                            <div>
+                              <span className="text-[10px] text-[#6B665B] block mb-0.5">จำนวน</span>
+                              <input
+                                type="number"
+                                min="1"
+                                value={item.quantity}
+                                onChange={e => handleItemQtyChange(idx, parseInt(e.target.value) || 1)}
+                                className="w-full p-2 text-center bg-white border border-[#E6E2D6] rounded-lg font-bold font-mono tabular-nums"
+                              />
+                            </div>
+
+                            <div>
+                              <span className="text-[10px] text-[#6B665B] block mb-0.5">หน่วย</span>
+                              <input
+                                type="text"
+                                value={item.unit}
+                                onChange={e => handleItemUnitChange(idx, e.target.value)}
+                                placeholder="กก./แพ็ค"
+                                className="w-full p-2 text-center bg-white border border-[#E6E2D6] rounded-lg text-xs"
+                              />
+                            </div>
+
+                            <div>
+                              <span className="text-[10px] text-[#6B665B] block mb-0.5">ราคา/หน่วย</span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={item.unitPrice}
+                                onChange={e => handleItemUnitPriceChange(idx, parseFloat(e.target.value) || 0)}
+                                className="w-full p-2 text-right bg-white border border-[#E6E2D6] rounded-lg font-mono tabular-nums"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="lg:col-span-2 flex items-center justify-between lg:justify-end gap-2 pb-1">
+                            <div className="text-right">
+                              <span className="text-[10px] text-[#6B665B] block">ยอดรวม</span>
+                              <span className="font-bold text-[#5A8F3E] font-mono tabular-nums text-sm">
+                                ฿{item.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                              </span>
+                            </div>
                             <button
                               type="button"
-                              onClick={() => setIncludeVat(true)}
-                              className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
-                                includeVat ? 'bg-[#5A8F3E] text-white' : 'text-[#6B665B] hover:text-[#23311D]'
-                              }`}
+                              onClick={() => handleRemoveItemRow(idx)}
+                              className="p-2 text-[#8B5E34] hover:text-[#DC2626] hover:bg-white rounded-lg"
+                              title="ลบรายการนี้"
                             >
-                              รวม VAT 7%
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setIncludeVat(false)}
-                              className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
-                                !includeVat ? 'bg-[#8B5E34] text-white' : 'text-[#6B665B] hover:text-[#23311D]'
-                              }`}
-                            >
-                              ไม่รวม VAT
+                              <X className="w-4 h-4" />
                             </button>
                           </div>
                         </div>
+                      ))}
+                    </div>
+                  </div>
 
-                        <div className="flex items-center gap-2">
-                          <label className="font-semibold text-[#23311D]">ส่วนลด (บาท):</label>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            value={discountInput}
-                            onChange={e => setDiscountInput(Math.max(0, parseFloat(e.target.value) || 0))}
-                            className="w-24 p-1.5 text-right bg-white border border-[#E6E2D6] rounded-lg font-mono tabular-nums"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="pt-2 border-t border-[#E6E2D6] flex flex-wrap items-center justify-end gap-x-4 gap-y-1 font-mono tabular-nums text-right">
-                        <span className="text-[#6B665B]">
-                          ยอดสินค้า: ฿{liveSubtotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                        </span>
-                        {liveDiscount > 0 && (
-                          <span className="text-[#8B5E34]">
-                            ส่วนลด: -฿{liveDiscount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                          </span>
-                        )}
-                        <span className="text-[#6B665B]">
-                          {includeVat
-                            ? `VAT 7%: ฿${liveTax.toLocaleString(undefined, { minimumFractionDigits: 2 })}`
-                            : 'ไม่รวม VAT (฿0.00)'}
-                        </span>
-                        <span className="font-bold text-[#263E1A] text-sm">
-                          ยอดสุทธิ: ฿{liveTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                        </span>
+                  {/* Section 5: VAT 7% Mode, Discount & Notes */}
+                  <div className="bg-[#FAF8F3] p-4 rounded-xl border border-[#E6E2D6] grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+                    <div className="lg:col-span-4">
+                      <label className="font-semibold text-[#23311D] block mb-1.5">ภาษีมูลค่าเพิ่ม (VAT 7%)</label>
+                      <div className="inline-flex bg-white p-1 rounded-xl border border-[#E6E2D6] w-full">
+                        <button
+                          type="button"
+                          onClick={() => setIncludeVat(true)}
+                          className={`flex-1 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                            includeVat ? 'bg-[#5A8F3E] text-white' : 'text-[#6B665B] hover:text-[#23311D]'
+                          }`}
+                        >
+                          รวม VAT 7%
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIncludeVat(false)}
+                          className={`flex-1 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                            !includeVat ? 'bg-[#8B5E34] text-white' : 'text-[#6B665B] hover:text-[#23311D]'
+                          }`}
+                        >
+                          ไม่รวม VAT
+                        </button>
                       </div>
                     </div>
-                  );
-                })()}
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="font-semibold text-[#23311D] block mb-1">เลขที่ใบ PO อ้างอิง (ถ้ามี)</label>
-                  <input
-                    type="text"
-                    placeholder="เช่น PO-2026-0088"
-                    value={poReferenceNo}
-                    onChange={e => setPoReferenceNo(e.target.value)}
-                    className="w-full p-2.5 bg-[#F7F5EF] border border-[#E6E2D6] rounded-xl font-mono focus:outline-none focus:border-[#5A8F3E]"
-                  />
+                    <div className="lg:col-span-3">
+                      <label className="font-semibold text-[#23311D] block mb-1.5">ส่วนลด (บาท)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={discountInput}
+                        onChange={e => setDiscountInput(Math.max(0, parseFloat(e.target.value) || 0))}
+                        className="w-full p-2 text-right bg-white border border-[#E6E2D6] rounded-lg font-mono tabular-nums"
+                      />
+                    </div>
+
+                    <div className="lg:col-span-5">
+                      <label className="font-semibold text-[#23311D] block mb-1.5">หมายเหตุเพิ่มเติมในเอกสาร</label>
+                      <input
+                        type="text"
+                        placeholder="เช่น ส่งมอบที่จุดรับของคลังเย็นก่อน 08:00 น."
+                        value={notes}
+                        onChange={e => setNotes(e.target.value)}
+                        className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg focus:outline-none focus:border-[#5A8F3E]"
+                      />
+                    </div>
+                  </div>
                 </div>
-                <div>
-                  <label className="font-semibold text-[#23311D] block mb-1">หมายเหตุเพิ่มเติมในเอกสาร</label>
-                  <input
-                    type="text"
-                    placeholder="เช่น ส่งมอบที่จุดรับของคลังเย็นก่อน 08:00 น."
-                    value={notes}
-                    onChange={e => setNotes(e.target.value)}
-                    className="w-full p-2.5 bg-[#F7F5EF] border border-[#E6E2D6] rounded-xl focus:outline-none focus:border-[#5A8F3E]"
-                  />
+
+                {/* Sticky Footer with Live Totals & Action Buttons */}
+                <div className="shrink-0 bg-[#FAF8F3] border-t border-[#E6E2D6] px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums text-xs">
+                    <span className="text-[#6B665B]">
+                      ยอดสินค้า: ฿{liveSubtotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </span>
+                    {liveDiscount > 0 && (
+                      <span className="text-[#8B5E34]">
+                        ส่วนลด: -฿{liveDiscount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                      </span>
+                    )}
+                    <span className="text-[#6B665B]">
+                      {includeVat
+                        ? `VAT 7%: ฿${liveTax.toLocaleString(undefined, { minimumFractionDigits: 2 })}`
+                        : 'ไม่รวม VAT (฿0.00)'}
+                    </span>
+                    <span className="font-bold text-[#263E1A] text-sm sm:text-base">
+                      ยอดสุทธิ: ฿{liveTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2 ml-auto">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCreateModalOpen(false);
+                        resetFormState();
+                      }}
+                      className="px-4 py-2 bg-white hover:bg-[#EFECE2] text-[#23311D] border border-[#E6E2D6] rounded-xl font-medium"
+                    >
+                      ยกเลิก
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-5 py-2 bg-[#5A8F3E] hover:bg-[#436E2C] text-white rounded-xl font-semibold"
+                    >
+                      {editingDoc ? 'บันทึกการแก้ไขเอกสาร' : 'บันทึกและออกเอกสารการค้า'}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              </form>
+            </div>
+          );
 
-              <div className="pt-3 border-t border-[#E6E2D6] flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCreateModalOpen(false);
-                    resetFormState();
-                  }}
-                  className="px-4 py-2 bg-[#F7F5EF] text-[#23311D] rounded-xl font-medium"
-                >
-                  ยกเลิก
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 bg-[#5A8F3E] hover:bg-[#436E2C] text-white rounded-xl font-semibold"
-                >
-                  {editingDoc ? 'บันทึกการแก้ไขเอกสาร' : 'บันทึกและออกเอกสารการค้า'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+          if (typeof window === 'undefined' || !window.document?.body) {
+            return editorModal;
+          }
+          return createPortal(editorModal, window.document.body);
+        })()}
 
-      {/* Preview & Print Modal (Standard A4 210x297mm) */}
+      {/* Full-Screen Auto-Fit A4 Preview & Export Modal */}
       {previewDoc && (
-        <div className="a4-print-portal fixed inset-0 z-50 flex items-start justify-center bg-[#23311D]/75 backdrop-blur-sm p-4 overflow-y-auto print:static print:inset-auto print:bg-white print:p-0 print:overflow-visible">
-          <div className="bg-[#F7F5EF] rounded-2xl max-w-[920px] w-full p-4 sm:p-6 shadow-2xl my-4 space-y-4 border border-[#E6E2D6] print:bg-white print:p-0 print:m-0 print:border-none print:shadow-none print:max-w-none">
-            <div className="a4-no-print print:hidden flex justify-between items-center pb-3 border-b border-[#E6E2D6]">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <button
-                  onClick={() => setPreviewDoc(null)}
-                  className="px-3 py-1.5 bg-white hover:bg-[#EFECE2] text-[#23311D] rounded-xl font-medium text-xs flex items-center gap-1.5 border border-[#E6E2D6]"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                  <span>ย้อนกลับ</span>
-                </button>
-                <h3 className="font-bold text-[#263E1A] text-sm">
-                  ตัวอย่างเอกสาร A4 · {previewDoc.documentNo}
-                </h3>
-              </div>
-              <button onClick={() => setPreviewDoc(null)} className="p-1 text-[#8B5E34] hover:text-[#23311D]">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <DocumentTemplate
-              document={previewDoc}
-              onBack={() => setPreviewDoc(null)}
-              onGoHome={() => setPreviewDoc(null)}
-            />
-
-            <div className="a4-no-print print:hidden flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E6E2D6] text-xs">
-              <button
-                onClick={() => setPreviewDoc(null)}
-                className="px-3.5 py-2 bg-white hover:bg-[#EFECE2] text-[#23311D] border border-[#E6E2D6] font-medium rounded-xl flex items-center gap-1.5"
-              >
-                <Home className="w-4 h-4 text-[#5A8F3E]" />
-                <span>กลับหน้ารายการเอกสาร</span>
-              </button>
-
-              <div className="flex flex-wrap gap-2">
-                {onUpdateDocument && canEditDocument(previewDoc) && (
-                  <button
-                    onClick={() => handleOpenEditDoc(previewDoc)}
-                    className="px-4 py-2 bg-white hover:bg-[#EFECE2] text-[#8B5E34] border border-[#E6E2D6] font-medium rounded-xl flex items-center gap-1.5"
-                  >
-                    <Edit3 className="w-4 h-4" />
-                    <span>แก้ไขเอกสาร</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  disabled={exportingState !== null}
-                  onClick={() => handleExportDocument(previewDoc, 'png')}
-                  className="px-4 py-2 bg-[#5A8F3E] hover:bg-[#436E2C] disabled:opacity-60 text-white font-medium rounded-xl flex items-center gap-1.5"
-                >
-                  {exportingState?.docId === previewDoc.id && exportingState.format === 'png' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <ImageIcon className="w-4 h-4" />
-                  )}
-                  <span>
-                    {exportingState?.docId === previewDoc.id && exportingState.format === 'png'
-                      ? 'กำลังสร้าง PNG...'
-                      : 'บันทึกรูป A4 (PNG)'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={exportingState !== null}
-                  onClick={() => handleExportDocument(previewDoc, 'pdf')}
-                  className="px-4 py-2 bg-[#8B5E34] hover:bg-[#6E4927] disabled:opacity-60 text-white font-medium rounded-xl flex items-center gap-1.5"
-                >
-                  {exportingState?.docId === previewDoc.id && exportingState.format === 'pdf' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <FileDown className="w-4 h-4" />
-                  )}
-                  <span>
-                    {exportingState?.docId === previewDoc.id && exportingState.format === 'pdf'
-                      ? 'กำลังสร้าง PDF...'
-                      : 'บันทึกไฟล์ A4 (PDF)'}
-                  </span>
-                </button>
-
-                <button
-                  onClick={() => window.print()}
-                  className="px-4 py-2 bg-[#263E1A] hover:bg-[#1a2c11] text-white font-medium rounded-xl flex items-center gap-1.5"
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>พิมพ์เอกสาร A4</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <FullScreenDocumentPreviewModal
+          document={previewDoc}
+          onClose={() => setPreviewDoc(null)}
+          onEdit={onUpdateDocument && canEditDocument(previewDoc) ? handleOpenEditDoc : undefined}
+        />
       )}
 
       {/* Update Status Modal */}

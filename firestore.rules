@@ -405,14 +405,14 @@ service cloud.firestore {
           isAdmin() ||
           (
             existing().ownerUid == request.auth.uid &&
-            !(existing().deliveryStatus in ['DELIVERED', 'CANCELLED']) &&
+            existing().deliveryStatus != 'CANCELLED' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'documentNo', 'type', 'partyType', 'customerId', 'supplierId',
               'customerName', 'recipientName', 'customerAddress', 'customerTaxId',
               'customerPhone', 'shippingMethod', 'items', 'subtotal', 'tax', 'discount',
               'totalAmount', 'paymentMethod', 'deliveryStatus', 'trackingNo',
               'deliveryCompany', 'deliveredAt', 'deliveredBy', 'deliveryRecipientSigned',
-              'deliveryNoteConfirm', 'poReferenceNo', 'notes', 'issuedAt', 'dueDate', 'updatedAt'
+              'deliveryNoteConfirm', 'poReferenceNo', 'notes', 'issuedBy', 'issuedAt', 'dueDate', 'updatedAt'
             ])
           ) ||
           (

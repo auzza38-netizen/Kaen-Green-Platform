@@ -12,7 +12,23 @@ interface DocumentTemplateProps {
   companyPhone?: string;
   onBack?: () => void;
   onGoHome?: () => void;
+  hideToolbar?: boolean;
 }
+
+const formatPaymentMethodTH = (method?: DocumentInfo['paymentMethod'] | string): string => {
+  switch (method) {
+    case 'CASH':
+      return 'เงินสด (Cash)';
+    case 'PROMPTPAY':
+      return 'พร้อมเพย์ (PromptPay)';
+    case 'TRANSFER':
+      return 'โอนเงินผ่านธนาคาร';
+    case 'CREDIT':
+      return 'เครดิต / วางบิล';
+    default:
+      return method ? String(method) : 'โอนเงิน / พร้อมเพย์';
+  }
+};
 
 export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
   document,
@@ -21,7 +37,8 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
   companyTaxId = '0405567001327',
   companyPhone = '082 369 2868',
   onBack,
-  onGoHome
+  onGoHome,
+  hideToolbar = false
 }) => {
   const [exportingFormat, setExportingFormat] = useState<'png' | 'pdf' | null>(null);
 
@@ -59,75 +76,77 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
   const isSupplierDoc = document.partyType === 'SUPPLIER' || Boolean(document.supplierId);
 
   return (
-    <div className="w-full space-y-3">
+    <div className={hideToolbar ? 'inline-block' : 'w-full space-y-3'}>
       {/* Screen-only Navigation & Export Toolbar (Kept outside A4 sheet so Print, PNG & PDF are pure A4) */}
-      <div className="a4-no-print print:hidden flex flex-wrap items-center justify-between gap-2.5 bg-white p-3 rounded-xl border border-[#E6E2D6] max-w-[210mm] mx-auto">
-        <div className="flex items-center gap-2">
-          {onBack && (
-            <button
-              onClick={onBack}
-              className="px-3.5 py-2 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#23311D] border border-[#E6E2D6] rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
-            >
-              <ArrowLeft className="w-4 h-4 text-[#8B5E34]" />
-              <span>ย้อนกลับ</span>
-            </button>
-          )}
-          {onGoHome && (
-            <button
-              onClick={onGoHome}
-              className="px-3.5 py-2 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#263E1A] border border-[#E6E2D6] rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
-            >
-              <Home className="w-4 h-4 text-[#5A8F3E]" />
-              <span>กลับหน้าหลัก</span>
-            </button>
-          )}
-          <span className="hidden sm:inline-block text-[11px] font-medium text-[#8B5E34] bg-[#FAF8F3] px-2.5 py-1 rounded-lg border border-[#E6E2D6]">
-            มาตรฐาน A4 (210 × 297 มม.)
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 ml-auto">
-          <button
-            type="button"
-            disabled={exportingFormat !== null}
-            onClick={() => handleExport('png')}
-            className="px-3.5 py-2 bg-[#5A8F3E] hover:bg-[#436E2C] disabled:opacity-60 text-white rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
-          >
-            {exportingFormat === 'png' ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <ImageIcon className="w-4 h-4" />
+      {!hideToolbar && (
+        <div className="a4-no-print print:hidden flex flex-wrap items-center justify-between gap-2.5 bg-white p-3 rounded-xl border border-[#E6E2D6] max-w-[210mm] mx-auto">
+          <div className="flex items-center gap-2">
+            {onBack && (
+              <button
+                onClick={onBack}
+                className="px-3.5 py-2 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#23311D] border border-[#E6E2D6] rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
+              >
+                <ArrowLeft className="w-4 h-4 text-[#8B5E34]" />
+                <span>ย้อนกลับ</span>
+              </button>
             )}
-            <span>{exportingFormat === 'png' ? 'กำลังสร้าง PNG...' : 'บันทึก PNG'}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={exportingFormat !== null}
-            onClick={() => handleExport('pdf')}
-            className="px-3.5 py-2 bg-[#8B5E34] hover:bg-[#6E4927] disabled:opacity-60 text-white rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
-          >
-            {exportingFormat === 'pdf' ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <FileDown className="w-4 h-4" />
+            {onGoHome && (
+              <button
+                onClick={onGoHome}
+                className="px-3.5 py-2 bg-[#F7F5EF] hover:bg-[#EFECE2] text-[#263E1A] border border-[#E6E2D6] rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
+              >
+                <Home className="w-4 h-4 text-[#5A8F3E]" />
+                <span>กลับหน้าหลัก</span>
+              </button>
             )}
-            <span>{exportingFormat === 'pdf' ? 'กำลังสร้าง PDF...' : 'บันทึก PDF'}</span>
-          </button>
+            <span className="hidden sm:inline-block text-[11px] font-medium text-[#8B5E34] bg-[#FAF8F3] px-2.5 py-1 rounded-lg border border-[#E6E2D6]">
+              มาตรฐาน A4 (210 × 297 มม.)
+            </span>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="px-3.5 py-2 bg-[#263E1A] hover:bg-[#1a2c11] text-white rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
-          >
-            <Printer className="w-4 h-4" />
-            <span>พิมพ์ A4</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
+            <button
+              type="button"
+              disabled={exportingFormat !== null}
+              onClick={() => handleExport('png')}
+              className="px-3.5 py-2 bg-[#5A8F3E] hover:bg-[#436E2C] disabled:opacity-60 text-white rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
+            >
+              {exportingFormat === 'png' ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <ImageIcon className="w-4 h-4" />
+              )}
+              <span>{exportingFormat === 'png' ? 'กำลังสร้าง PNG...' : 'บันทึก PNG'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={exportingFormat !== null}
+              onClick={() => handleExport('pdf')}
+              className="px-3.5 py-2 bg-[#8B5E34] hover:bg-[#6E4927] disabled:opacity-60 text-white rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
+            >
+              {exportingFormat === 'pdf' ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <FileDown className="w-4 h-4" />
+              )}
+              <span>{exportingFormat === 'pdf' ? 'กำลังสร้าง PDF...' : 'บันทึก PDF'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="px-3.5 py-2 bg-[#263E1A] hover:bg-[#1a2c11] text-white rounded-xl font-medium text-xs transition-colors flex items-center gap-1.5"
+            >
+              <Printer className="w-4 h-4" />
+              <span>พิมพ์ A4</span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Horizontal scroll container on small screens so the A4 paper never distorts */}
-      <div className="w-full overflow-x-auto pb-2 print:overflow-visible print:pb-0">
+      <div className={hideToolbar ? 'print:overflow-visible' : 'w-full overflow-x-auto pb-2 print:overflow-visible print:pb-0'}>
         {/* True A4 Portrait Sheet (210mm x 297mm) */}
         <div
           id={`document-print-area-${document.id}`}
@@ -181,6 +200,18 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                       })}
                     </span>
                   </p>
+                  {document.dueDate && (
+                    <p>
+                      วันครบกำหนด:{' '}
+                      <span className="font-medium text-[#8B5E34]">
+                        {new Date(document.dueDate).toLocaleDateString('th-TH', {
+                          year: 'numeric',
+                          month: 'long',
+                          day: 'numeric'
+                        })}
+                      </span>
+                    </p>
+                  )}
                   <p>
                     ผู้ออกเอกสาร: <span className="font-medium text-[#23311D]">{document.issuedBy}</span>
                   </p>
@@ -243,6 +274,12 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                       : 'กำลังเตรียมสินค้า'}
                   </span>
                 </p>
+                {document.deliveryCompany && (
+                  <p className="flex justify-between gap-2">
+                    <span className="text-[#6B665B]">ผู้ให้บริการขนส่ง:</span>
+                    <span className="font-medium text-[#23311D] text-right">{document.deliveryCompany}</span>
+                  </p>
+                )}
                 {document.poReferenceNo && (
                   <p className="flex justify-between gap-2">
                     <span className="text-[#6B665B]">อ้างอิงใบ PO:</span>
@@ -271,7 +308,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
                 )}
                 <p className="flex justify-between gap-2">
                   <span className="text-[#6B665B]">วิธีชำระเงิน:</span>
-                  <span className="font-medium text-[#23311D] text-right">{document.paymentMethod || 'เงินโอน / พร้อมเพย์'}</span>
+                  <span className="font-medium text-[#23311D] text-right">{formatPaymentMethodTH(document.paymentMethod)}</span>
                 </p>
               </div>
             </div>

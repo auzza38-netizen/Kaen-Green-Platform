@@ -1036,6 +1036,7 @@ export const App: React.FC = () => {
     docType: 'QUOTATION' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER';
   } | null>(null);
   const [initialFilterSupplierId, setInitialFilterSupplierId] = useState<string | null>(null);
+  const [initialDocumentToEdit, setInitialDocumentToEdit] = useState<DocumentInfo | null>(null);
 
   // Customer Management Handlers
   const handleAddCustomer = (custData: Omit<Customer, 'id' | 'createdAt'>): Customer => {
@@ -1393,6 +1394,8 @@ export const App: React.FC = () => {
                     onClearInitialSupplierForDoc={() => setInitialSupplierForDoc(null)}
                     initialFilterSupplierId={initialFilterSupplierId}
                     onClearFilterSupplierId={() => setInitialFilterSupplierId(null)}
+                    initialDocumentToEdit={initialDocumentToEdit}
+                    onClearInitialDocumentToEdit={() => setInitialDocumentToEdit(null)}
                     onNavigateToCustomers={() => setActiveTab('customers')}
                     onNavigateToSuppliers={() => setActiveTab('suppliers')}
                   />
@@ -1403,6 +1406,10 @@ export const App: React.FC = () => {
                     documents={documents}
                     currentUser={currentUser}
                     onUpdateDeliveryStatus={handleUpdateDeliveryStatus}
+                    onEditDocument={doc => {
+                      setInitialDocumentToEdit(doc);
+                      setActiveTab('documents');
+                    }}
                   />
                 )}
 
@@ -1421,6 +1428,10 @@ export const App: React.FC = () => {
                       setInitialFilterCustomerId(customer.id);
                       setActiveTab('documents');
                     }}
+                    onEditDocument={doc => {
+                      setInitialDocumentToEdit(doc);
+                      setActiveTab('documents');
+                    }}
                   />
                 )}
 
@@ -1437,6 +1448,10 @@ export const App: React.FC = () => {
                     }}
                     onOpenDocumentsTabForSupplier={supplier => {
                       setInitialFilterSupplierId(supplier.id);
+                      setActiveTab('documents');
+                    }}
+                    onEditDocument={doc => {
+                      setInitialDocumentToEdit(doc);
                       setActiveTab('documents');
                     }}
                   />

@@ -135,6 +135,7 @@
         "tax": { "type": "number" },
         "discount": { "type": "number" },
         "totalAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "PROMPTPAY", "TRANSFER", "CREDIT"], "maxLength": 20 },
         "deliveryStatus": { "type": "string", "enum": ["PREPARING", "IN_TRANSIT", "DELIVERED", "CANCELLED"], "maxLength": 20 },
         "trackingNo": { "type": "string", "maxLength": 120 },
         "deliveryCompany": { "type": "string", "maxLength": 200 },
@@ -146,6 +147,7 @@
         "notes": { "type": "string", "maxLength": 600 },
         "issuedBy": { "type": "string", "minLength": 1, "maxLength": 200 },
         "issuedAt": { "type": "string", "format": "date-time" },
+        "dueDate": { "type": "string", "maxLength": 80 },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

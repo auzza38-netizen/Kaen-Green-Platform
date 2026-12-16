@@ -80,11 +80,19 @@ async function captureDocumentCanvas(
     windowWidth: Math.max(el.scrollWidth, 900),
     windowHeight: el.scrollHeight,
     onclone: clonedDoc => {
+      clonedDoc.querySelectorAll<HTMLElement>('.a4-scale-inner').forEach(node => {
+        node.style.transform = 'none';
+      });
+      clonedDoc.querySelectorAll<HTMLElement>('.a4-scale-outer').forEach(node => {
+        node.style.width = 'auto';
+        node.style.height = 'auto';
+      });
       const clonedEl = clonedDoc.getElementById(elementId);
       if (clonedEl) {
         clonedEl.style.boxShadow = 'none';
         clonedEl.style.borderRadius = '0px';
         clonedEl.style.margin = '0';
+        clonedEl.style.transform = 'none';
       }
     }
   });

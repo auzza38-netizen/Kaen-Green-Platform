@@ -1029,6 +1029,7 @@ export const saveDocumentToFirestore = async (docItem: DocumentInfo): Promise<vo
       : undefined,
     poReferenceNo: docItem.poReferenceNo ? clampStr(docItem.poReferenceNo, 120) : undefined,
     notes: docItem.notes ? clampStr(docItem.notes, 600) : undefined,
+    issuedBy: clampStr(docItem.issuedBy || auth.currentUser.email || 'KAEN GREEN', 200),
     issuedAt: clampStr(docItem.issuedAt || new Date().toISOString(), 80),
     dueDate: docItem.dueDate ? clampStr(docItem.dueDate, 80) : undefined
   };
@@ -1049,6 +1050,13 @@ export const saveDocumentToFirestore = async (docItem: DocumentInfo): Promise<vo
         'customerAddress',
         'customerTaxId',
         'customerPhone',
+        'paymentMethod',
+        'trackingNo',
+        'deliveryCompany',
+        'deliveredAt',
+        'deliveredBy',
+        'deliveryRecipientSigned',
+        'deliveryNoteConfirm',
         'poReferenceNo',
         'notes',
         'dueDate'
@@ -1063,7 +1071,6 @@ export const saveDocumentToFirestore = async (docItem: DocumentInfo): Promise<vo
       await setDoc(ref, {
         id: docId,
         ...stripUndefined(basePayload),
-        issuedBy: clampStr(docItem.issuedBy || auth.currentUser.email || 'KAEN GREEN', 200),
         ownerUid: uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
