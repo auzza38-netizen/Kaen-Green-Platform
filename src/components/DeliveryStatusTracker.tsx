@@ -522,11 +522,11 @@ export const DeliveryStatusTracker: React.FC<DeliveryStatusTrackerProps> = ({
         </div>
       )}
 
-      {/* Delivery Note Preview Modal */}
+      {/* Delivery Note Preview Modal (Standard A4) */}
       {previewDoc && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#23311D]/75 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-[#F7F5EF] rounded-2xl max-w-4xl w-full p-6 shadow-2xl my-8 space-y-4 border border-[#E6E2D6]">
-            <div className="flex justify-between items-center pb-3 border-b border-[#E6E2D6]">
+        <div className="a4-print-portal fixed inset-0 z-50 flex items-start justify-center bg-[#23311D]/75 backdrop-blur-sm p-4 overflow-y-auto print:static print:inset-auto print:bg-white print:p-0 print:overflow-visible">
+          <div className="bg-[#F7F5EF] rounded-2xl max-w-[920px] w-full p-4 sm:p-6 shadow-2xl my-4 space-y-4 border border-[#E6E2D6] print:bg-white print:p-0 print:m-0 print:border-none print:shadow-none print:max-w-none">
+            <div className="a4-no-print print:hidden flex justify-between items-center pb-3 border-b border-[#E6E2D6]">
               <button
                 onClick={() => setPreviewDoc(null)}
                 className="px-3 py-1.5 bg-white hover:bg-[#EFECE2] text-[#23311D] rounded-xl font-medium text-xs flex items-center gap-1.5 border border-[#E6E2D6]"
@@ -539,7 +539,7 @@ export const DeliveryStatusTracker: React.FC<DeliveryStatusTrackerProps> = ({
                 className="px-4 py-1.5 bg-[#263E1A] hover:bg-[#1a2c11] text-white rounded-xl font-medium text-xs flex items-center gap-1.5"
               >
                 <Printer className="w-4 h-4" />
-                <span>พิมพ์ใบส่งของ</span>
+                <span>พิมพ์ใบส่งของ A4</span>
               </button>
             </div>
 

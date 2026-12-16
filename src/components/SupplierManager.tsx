@@ -702,11 +702,11 @@ export const SupplierManager: React.FC<SupplierManagerProps> = ({
         </div>
       )}
 
-      {/* Preview Document Modal */}
+      {/* Preview Document Modal (Standard A4) */}
       {previewDoc && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#23311D]/75 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-[#F7F5EF] rounded-2xl max-w-4xl w-full p-6 shadow-2xl my-8 space-y-4 border border-[#E6E2D6]">
-            <div className="flex justify-between items-center pb-3 border-b border-[#E6E2D6]">
+        <div className="a4-print-portal fixed inset-0 z-50 flex items-start justify-center bg-[#23311D]/75 backdrop-blur-sm p-4 overflow-y-auto print:static print:inset-auto print:bg-white print:p-0 print:overflow-visible">
+          <div className="bg-[#F7F5EF] rounded-2xl max-w-[920px] w-full p-4 sm:p-6 shadow-2xl my-4 space-y-4 border border-[#E6E2D6] print:bg-white print:p-0 print:m-0 print:border-none print:shadow-none print:max-w-none">
+            <div className="a4-no-print print:hidden flex justify-between items-center pb-3 border-b border-[#E6E2D6]">
               <div className="flex items-center gap-2.5">
                 <button
                   onClick={() => setPreviewDoc(null)}
@@ -716,7 +716,7 @@ export const SupplierManager: React.FC<SupplierManagerProps> = ({
                   <span>ย้อนกลับ</span>
                 </button>
                 <h3 className="font-bold text-[#263E1A] text-sm">
-                  เอกสารการค้า {previewDoc.documentNo} ({previewDoc.customerName})
+                  เอกสารการค้า A4 · {previewDoc.documentNo} ({previewDoc.customerName})
                 </h3>
               </div>
               <button onClick={() => setPreviewDoc(null)} className="p-1 text-[#8B5E34] hover:text-[#23311D]">
@@ -730,13 +730,13 @@ export const SupplierManager: React.FC<SupplierManagerProps> = ({
               onGoHome={() => setPreviewDoc(null)}
             />
 
-            <div className="flex justify-end gap-2 pt-3 border-t border-[#E6E2D6] text-xs">
+            <div className="a4-no-print print:hidden flex justify-end gap-2 pt-3 border-t border-[#E6E2D6] text-xs">
               <button
                 onClick={() => window.print()}
                 className="px-4 py-2 bg-[#263E1A] hover:bg-[#1a2c11] text-white font-medium rounded-xl flex items-center gap-1.5"
               >
                 <Printer className="w-4 h-4" />
-                <span>พิมพ์เอกสาร</span>
+                <span>พิมพ์เอกสาร A4</span>
               </button>
             </div>
           </div>

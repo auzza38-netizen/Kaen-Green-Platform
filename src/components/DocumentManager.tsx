@@ -662,18 +662,25 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   };
 
   const handleExportImage = async (doc: DocumentInfo) => {
-    const el = document.getElementById(`document-print-area-${doc.id}`);
+    let el = document.getElementById(`document-print-area-${doc.id}`);
+    if (!el) {
+      setPreviewDoc(doc);
+      await new Promise(resolve => setTimeout(resolve, 250));
+      el = document.getElementById(`document-print-area-${doc.id}`);
+    }
     if (!el) return;
     try {
       const canvas = await html2canvas(el, {
         scale: 2,
         useCORS: true,
-        backgroundColor: '#ffffff'
+        backgroundColor: '#ffffff',
+        windowWidth: el.scrollWidth,
+        windowHeight: el.scrollHeight
       });
       const image = canvas.toDataURL('image/png');
       const link = document.createElement('a');
       link.href = image;
-      link.download = `${doc.documentNo}-${doc.customerName.replace(/\s+/g, '_')}.png`;
+      link.download = `${doc.documentNo}-A4-${doc.customerName.replace(/\s+/g, '_')}.png`;
       link.click();
     } catch (err) {
       console.error('Export image error:', err);
@@ -1610,12 +1617,12 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
         </div>
       )}
 
-      {/* Preview & Print Modal */}
+      {/* Preview & Print Modal (Standard A4 210x297mm) */}
       {previewDoc && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#23311D]/75 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-[#F7F5EF] rounded-2xl max-w-4xl w-full p-6 shadow-2xl my-8 space-y-4 border border-[#E6E2D6]">
-            <div className="flex justify-between items-center pb-3 border-b border-[#E6E2D6]">
-              <div className="flex items-center gap-2.5">
+        <div className="a4-print-portal fixed inset-0 z-50 flex items-start justify-center bg-[#23311D]/75 backdrop-blur-sm p-4 overflow-y-auto print:static print:inset-auto print:bg-white print:p-0 print:overflow-visible">
+          <div className="bg-[#F7F5EF] rounded-2xl max-w-[920px] w-full p-4 sm:p-6 shadow-2xl my-4 space-y-4 border border-[#E6E2D6] print:bg-white print:p-0 print:m-0 print:border-none print:shadow-none print:max-w-none">
+            <div className="a4-no-print print:hidden flex justify-between items-center pb-3 border-b border-[#E6E2D6]">
+              <div className="flex items-center gap-2.5 flex-wrap">
                 <button
                   onClick={() => setPreviewDoc(null)}
                   className="px-3 py-1.5 bg-white hover:bg-[#EFECE2] text-[#23311D] rounded-xl font-medium text-xs flex items-center gap-1.5 border border-[#E6E2D6]"
@@ -1624,7 +1631,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                   <span>ย้อนกลับ</span>
                 </button>
                 <h3 className="font-bold text-[#263E1A] text-sm">
-                  ตัวอย่างเอกสาร {previewDoc.documentNo}
+                  ตัวอย่างเอกสาร A4 · {previewDoc.documentNo}
                 </h3>
               </div>
               <button onClick={() => setPreviewDoc(null)} className="p-1 text-[#8B5E34] hover:text-[#23311D]">
@@ -1638,7 +1645,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
               onGoHome={() => setPreviewDoc(null)}
             />
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E6E2D6] text-xs">
+            <div className="a4-no-print print:hidden flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E6E2D6] text-xs">
               <button
                 onClick={() => setPreviewDoc(null)}
                 className="px-3.5 py-2 bg-white hover:bg-[#EFECE2] text-[#23311D] border border-[#E6E2D6] font-medium rounded-xl flex items-center gap-1.5"
@@ -1663,7 +1670,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                   className="px-4 py-2 bg-[#5A8F3E] hover:bg-[#436E2C] text-white font-medium rounded-xl flex items-center gap-1.5"
                 >
                   <ImageIcon className="w-4 h-4" />
-                  <span>บันทึกรูป PNG</span>
+                  <span>บันทึกรูป A4 (PNG)</span>
                 </button>
 
                 <button
@@ -1671,7 +1678,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                   className="px-4 py-2 bg-[#263E1A] hover:bg-[#1a2c11] text-white font-medium rounded-xl flex items-center gap-1.5"
                 >
                   <Printer className="w-4 h-4" />
-                  <span>พิมพ์เอกสาร</span>
+                  <span>พิมพ์เอกสาร A4</span>
                 </button>
               </div>
             </div>
