@@ -746,6 +746,88 @@ export const App: React.FC = () => {
     showToast(`ออกเอกสาร ${docData.documentNo || ''} เรียบร้อย`);
   };
 
+  const handleUpdateDocument = async (updatedDoc: DocumentInfo) => {
+    const existingDoc = documents.find(d => d.id === updatedDoc.id);
+    const nextDocs = documents.map(d => (d.id === updatedDoc.id ? updatedDoc : d));
+    setDocuments(nextDocs);
+
+    saveDocumentToFirestore(updatedDoc).catch(err => setFatalError(err));
+
+    // Reconcile stock by net quantity delta only when stock-deducting status/quantities changed
+    const isStockDeductDoc = (d?: DocumentInfo) =>
+      Boolean(
+        d &&
+          (d.type === 'DELIVERY_NOTE' || d.type === 'RECEIPT') &&
+          d.partyType !== 'SUPPLIER' &&
+          d.deliveryStatus !== 'CANCELLED'
+      );
+
+    const oldQtyByCode = new Map<string, number>();
+    if (isStockDeductDoc(existingDoc) && existingDoc) {
+      for (const item of existingDoc.items || []) {
+        oldQtyByCode.set(item.productCode, (oldQtyByCode.get(item.productCode) || 0) + item.quantity);
+      }
+    }
+
+    const newQtyByCode = new Map<string, number>();
+    if (isStockDeductDoc(updatedDoc)) {
+      for (const item of updatedDoc.items || []) {
+        newQtyByCode.set(item.productCode, (newQtyByCode.get(item.productCode) || 0) + item.quantity);
+      }
+    }
+
+    const allCodes = new Set<string>([...oldQtyByCode.keys(), ...newQtyByCode.keys()]);
+    let anyStockChanged = false;
+    let nextProds = [...products];
+    let movIdx = 0;
+
+    allCodes.forEach(code => {
+      const delta = (oldQtyByCode.get(code) || 0) - (newQtyByCode.get(code) || 0);
+      if (delta === 0) return;
+
+      nextProds = nextProds.map(p => {
+        if (p.code !== code) return p;
+        anyStockChanged = true;
+        const newQty = Math.max(0, p.quantity + delta);
+        const m: StockMovement = {
+          id: `mov-${Date.now()}-${movIdx++}`,
+          productId: p.id,
+          productCode: p.code,
+          productName: p.name,
+          type: 'ADJUST',
+          quantity: Math.abs(delta),
+          balanceAfter: newQty,
+          refDocumentNo: updatedDoc.documentNo,
+          note: `ปรับยอดสต็อคจากการแก้ไขเอกสาร ${updatedDoc.documentNo} (${delta > 0 ? `+${delta}` : delta})`,
+          createdBy: currentUser.name,
+          createdAt: new Date().toISOString()
+        };
+        setMovements(prev => [m, ...prev]);
+
+        const updatedProd = { ...p, quantity: newQty, updatedAt: new Date().toISOString() };
+        saveProductToFirestore(updatedProd).catch(err => setFatalError(err));
+        saveMovementToFirestore(m).catch(err => setFatalError(err));
+        return updatedProd;
+      });
+    });
+
+    if (anyStockChanged) {
+      setProducts(nextProds);
+    }
+
+    showToast(`บันทึกการแก้ไขเอกสาร ${updatedDoc.documentNo} เรียบร้อย`);
+
+    try {
+      await fetch(`/api/documents/${updatedDoc.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ document: updatedDoc, operatorName: currentUser.name })
+      });
+    } catch {
+      // Ignore Express fallback errors on static hosts
+    }
+  };
+
   const handleUpdateDeliveryStatus = async (
     docId: string,
     status: DeliveryStatus,
@@ -1298,6 +1380,7 @@ export const App: React.FC = () => {
                     customers={customers}
                     suppliers={suppliers}
                     onCreateDocument={handleCreateDocument}
+                    onUpdateDocument={handleUpdateDocument}
                     onAddCustomer={handleAddCustomer}
                     onAddSupplier={handleAddSupplier}
                     onUpdateDeliveryStatus={handleUpdateDeliveryStatus}

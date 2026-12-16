@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocFromServer,
@@ -974,7 +975,16 @@ export const saveDocumentToFirestore = async (docItem: DocumentInfo): Promise<vo
 
   const items =
     Array.isArray(docItem.items) && docItem.items.length > 0
-      ? docItem.items.slice(0, 100)
+      ? docItem.items.slice(0, 100).map(it =>
+          stripUndefined({
+            productCode: clampStr(it.productCode || 'ITEM', 100),
+            productName: clampStr(it.productName || 'รายการสินค้า', 250),
+            unit: clampStr(it.unit || 'หน่วย', 60),
+            quantity: Math.max(0, Number(it.quantity) || 0),
+            unitPrice: Math.max(0, Number(it.unitPrice) || 0),
+            amount: Math.max(0, Number(it.amount) || 0)
+          })
+        )
       : [
           {
             productCode: 'ITEM',
@@ -986,8 +996,7 @@ export const saveDocumentToFirestore = async (docItem: DocumentInfo): Promise<vo
           }
         ];
 
-  const payload = stripUndefined({
-    id: docId,
+  const basePayload = {
     documentNo: clampStr(docItem.documentNo || docId, 80),
     type: docItem.type || 'DELIVERY_NOTE',
     partyType: docItem.partyType || undefined,
@@ -1004,7 +1013,7 @@ export const saveDocumentToFirestore = async (docItem: DocumentInfo): Promise<vo
     items,
     subtotal: Number(docItem.subtotal) || 0,
     tax: Number(docItem.tax) || 0,
-    discount: Number(docItem.discount) || 0,
+    discount: Math.max(0, Number(docItem.discount) || 0),
     totalAmount: Number(docItem.totalAmount) || 0,
     paymentMethod: docItem.paymentMethod || undefined,
     deliveryStatus: docItem.deliveryStatus || 'PREPARING',
@@ -1020,21 +1029,41 @@ export const saveDocumentToFirestore = async (docItem: DocumentInfo): Promise<vo
       : undefined,
     poReferenceNo: docItem.poReferenceNo ? clampStr(docItem.poReferenceNo, 120) : undefined,
     notes: docItem.notes ? clampStr(docItem.notes, 600) : undefined,
-    issuedBy: clampStr(docItem.issuedBy || auth.currentUser.email || 'KAEN GREEN', 200),
     issuedAt: clampStr(docItem.issuedAt || new Date().toISOString(), 80),
     dueDate: docItem.dueDate ? clampStr(docItem.dueDate, 80) : undefined
-  });
+  };
 
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
-      await updateDoc(ref, {
-        ...payload,
+      const existingData = snap.data() as Record<string, unknown>;
+      const updatePayload: Record<string, unknown> = {
+        ...stripUndefined(basePayload),
         updatedAt: serverTimestamp()
-      });
+      };
+      // Remove optional fields that were explicitly cleared during edit
+      const clearableOptionalKeys = [
+        'customerId',
+        'supplierId',
+        'recipientName',
+        'customerAddress',
+        'customerTaxId',
+        'customerPhone',
+        'poReferenceNo',
+        'notes',
+        'dueDate'
+      ] as const;
+      for (const key of clearableOptionalKeys) {
+        if (basePayload[key] === undefined && key in existingData) {
+          updatePayload[key] = deleteField();
+        }
+      }
+      await updateDoc(ref, updatePayload);
     } else {
       await setDoc(ref, {
-        ...payload,
+        id: docId,
+        ...stripUndefined(basePayload),
+        issuedBy: clampStr(docItem.issuedBy || auth.currentUser.email || 'KAEN GREEN', 200),
         ownerUid: uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()

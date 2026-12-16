@@ -33,7 +33,8 @@ import {
   CopyPlus,
   Building2,
   Factory,
-  ScanText
+  ScanText,
+  Edit3
 } from 'lucide-react';
 
 interface DocumentManagerProps {
@@ -42,6 +43,7 @@ interface DocumentManagerProps {
   customers?: Customer[];
   suppliers?: Supplier[];
   onCreateDocument: (doc: Partial<DocumentInfo>) => void;
+  onUpdateDocument?: (doc: DocumentInfo) => void;
   onAddCustomer?: (customer: Omit<Customer, 'id' | 'createdAt'>) => Customer | void;
   onAddSupplier?: (supplier: Omit<Supplier, 'id' | 'createdAt'>) => Supplier | void;
   onUpdateDeliveryStatus: (docId: string, status: DeliveryStatus, trackingNo?: string, company?: string) => void;
@@ -70,6 +72,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   customers = [],
   suppliers = [],
   onCreateDocument,
+  onUpdateDocument,
   onAddCustomer,
   onAddSupplier,
   onUpdateDeliveryStatus,
@@ -97,6 +100,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
 
   // Modal States
   const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [editingDoc, setEditingDoc] = useState<DocumentInfo | null>(null);
   const [poOcrModalOpen, setPoOcrModalOpen] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<DocumentInfo | null>(null);
   const [statusUpdateDoc, setStatusUpdateDoc] = useState<DocumentInfo | null>(null);
@@ -106,8 +110,11 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   const [trackingNoInput, setTrackingNoInput] = useState('');
   const [deliveryCompanyInput, setDeliveryCompanyInput] = useState('บริษัท ออร์แกนิก เวจจี ฮับ จำกัด');
 
-  // Create Document Form state
+  // Create / Edit Document Form state
   const [docType, setDocType] = useState<'QUOTATION' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'>('DELIVERY_NOTE');
+  const [documentNoInput, setDocumentNoInput] = useState('');
+  const [issuedDateInput, setIssuedDateInput] = useState(() => new Date().toISOString().slice(0, 10));
+  const [discountInput, setDiscountInput] = useState<number>(0);
   const [partyType, setPartyType] = useState<'CUSTOMER' | 'SUPPLIER'>('CUSTOMER');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
   const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
@@ -130,6 +137,79 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     amount: number;
   }[]>([]);
   const [notes, setNotes] = useState('');
+
+  const resetFormState = () => {
+    setEditingDoc(null);
+    setDocumentNoInput('');
+    setIssuedDateInput(new Date().toISOString().slice(0, 10));
+    setDiscountInput(0);
+    setSelectedCustomerId('');
+    setSelectedSupplierId('');
+    setCustName('');
+    setCustAddress('');
+    setCustPhone('');
+    setCustTaxId('');
+    setRecipientName('');
+    setPoReferenceNo('');
+    setShippingMethod('แก่นกรีนส่งเอง');
+    setSelectedItems([]);
+    setNotes('');
+    setSaveNewCustomerToCrm(true);
+    setSaveNewSupplierToCrm(true);
+  };
+
+  const canEditDocument = (doc: DocumentInfo) => {
+    if (currentUser.role === 'admin' || currentUser.isMasterAdmin) return true;
+    return doc.deliveryStatus !== 'DELIVERED' && doc.deliveryStatus !== 'CANCELLED';
+  };
+
+  const handleOpenEditDoc = (doc: DocumentInfo) => {
+    setEditingDoc(doc);
+    setDocType(doc.type);
+    setDocumentNoInput(doc.documentNo);
+    const parsedDate = doc.issuedAt ? new Date(doc.issuedAt) : new Date();
+    setIssuedDateInput(
+      Number.isNaN(parsedDate.getTime())
+        ? new Date().toISOString().slice(0, 10)
+        : parsedDate.toISOString().slice(0, 10)
+    );
+    setDiscountInput(Math.max(0, Number(doc.discount) || 0));
+
+    const isSup = doc.partyType === 'SUPPLIER' || Boolean(doc.supplierId);
+    setPartyType(isSup ? 'SUPPLIER' : 'CUSTOMER');
+    setSelectedCustomerId(doc.customerId || '');
+    setSelectedSupplierId(doc.supplierId || '');
+    setCustName(doc.customerName || '');
+    setRecipientName(doc.recipientName || doc.customerName || '');
+    setCustPhone(doc.customerPhone || '');
+    setCustTaxId(doc.customerTaxId || '');
+    setCustAddress(doc.customerAddress || '');
+    setShippingMethod(normalizeShippingMethod(doc.shippingMethod));
+    setPoReferenceNo(doc.poReferenceNo || '');
+    setNotes(doc.notes || '');
+    setSaveNewCustomerToCrm(false);
+    setSaveNewSupplierToCrm(false);
+
+    const mappedItems = (doc.items || []).map(item => {
+      const matchedProd = safeProds.find(
+        p => item.productCode && p.code === item.productCode
+      );
+      const qty = Math.max(1, Number(item.quantity) || 1);
+      const price = Math.max(0, Number(item.unitPrice) || 0);
+      return {
+        productId: matchedProd?.id || '',
+        productCode: item.productCode || matchedProd?.code || 'ITEM',
+        productName: item.productName || matchedProd?.name || 'สินค้า',
+        unit: item.unit || matchedProd?.unit || 'หน่วย',
+        quantity: qty,
+        unitPrice: price,
+        amount: Number((qty * price).toFixed(2))
+      };
+    });
+    setSelectedItems(mappedItems);
+    setPreviewDoc(null);
+    setCreateModalOpen(true);
+  };
 
   // Populate from Customer helper
   const applyCustomerToForm = (customer: Customer) => {
@@ -274,7 +354,31 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
       next[index] = {
         ...next[index],
         quantity: validQty,
-        amount: validQty * next[index].unitPrice
+        amount: Number((validQty * next[index].unitPrice).toFixed(2))
+      };
+      return next;
+    });
+  };
+
+  const handleItemUnitPriceChange = (index: number, unitPrice: number) => {
+    setSelectedItems(prev => {
+      const next = [...prev];
+      const validPrice = Math.max(0, Number.isFinite(unitPrice) ? unitPrice : 0);
+      next[index] = {
+        ...next[index],
+        unitPrice: validPrice,
+        amount: Number((next[index].quantity * validPrice).toFixed(2))
+      };
+      return next;
+    });
+  };
+
+  const handleItemNameChange = (index: number, name: string) => {
+    setSelectedItems(prev => {
+      const next = [...prev];
+      next[index] = {
+        ...next[index],
+        productName: name
       };
       return next;
     });
@@ -325,6 +429,10 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     sourceDoc: DocumentInfo,
     targetType: 'QUOTATION' | 'DELIVERY_NOTE' | 'BILLING_NOTE' | 'RECEIPT' | 'PURCHASE_ORDER'
   ) => {
+    setEditingDoc(null);
+    setDocumentNoInput('');
+    setIssuedDateInput(new Date().toISOString().slice(0, 10));
+    setDiscountInput(Math.max(0, Number(sourceDoc.discount) || 0));
     setDocType(targetType);
     const isSup = sourceDoc.partyType === 'SUPPLIER' || Boolean(sourceDoc.supplierId);
     setPartyType(isSup ? 'SUPPLIER' : 'CUSTOMER');
@@ -359,6 +467,10 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
 
   // Link PO OCR extracted data directly into Delivery Note creation form
   const handlePoOcrCreateDelivery = (poData: ParsedPoOcrResult) => {
+    setEditingDoc(null);
+    setDocumentNoInput('');
+    setIssuedDateInput(new Date().toISOString().slice(0, 10));
+    setDiscountInput(0);
     setDocType('DELIVERY_NOTE');
     setPartyType('CUSTOMER');
     setSelectedSupplierId('');
@@ -462,9 +574,44 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
       }
     }
 
-    const subtotal = selectedItems.reduce((acc, i) => acc + i.amount, 0);
-    const tax = Number((subtotal * 0.07).toFixed(2));
-    const totalAmount = Number((subtotal + tax).toFixed(2));
+    const subtotal = Number(selectedItems.reduce((acc, i) => acc + i.amount, 0).toFixed(2));
+    const discount = Math.max(0, Math.min(subtotal, Number(discountInput) || 0));
+    const taxableAmount = Math.max(0, subtotal - discount);
+    const tax = Number((taxableAmount * 0.07).toFixed(2));
+    const totalAmount = Number((taxableAmount + tax).toFixed(2));
+
+    const resolvedIssuedAt = issuedDateInput
+      ? new Date(`${issuedDateInput}T${new Date().toISOString().slice(11, 19)}Z`).toISOString()
+      : new Date().toISOString();
+
+    if (editingDoc && onUpdateDocument) {
+      const updatedDocument: DocumentInfo = {
+        ...editingDoc,
+        documentNo: documentNoInput.trim() || editingDoc.documentNo,
+        type: docType,
+        partyType,
+        customerId: linkedCustId,
+        supplierId: linkedSupId,
+        customerName: custName.trim(),
+        customerAddress: custAddress.trim() || undefined,
+        customerPhone: custPhone.trim() || undefined,
+        customerTaxId: custTaxId.trim() || undefined,
+        recipientName: recipientName.trim() || custName.trim(),
+        poReferenceNo: poReferenceNo.trim() || undefined,
+        shippingMethod,
+        items: selectedItems,
+        subtotal,
+        tax,
+        discount,
+        totalAmount,
+        notes: notes.trim() || undefined,
+        issuedAt: resolvedIssuedAt
+      };
+      onUpdateDocument(updatedDocument);
+      setCreateModalOpen(false);
+      resetFormState();
+      return;
+    }
 
     const prefix =
       docType === 'QUOTATION'
@@ -476,7 +623,9 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
         : docType === 'PURCHASE_ORDER'
         ? 'PO'
         : 'REC';
-    const docNo = `${prefix}-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(100 + Math.random() * 900)}`;
+    const docNo =
+      documentNoInput.trim() ||
+      `${prefix}-${new Date().toISOString().slice(0, 7).replace('-', '')}-${Math.floor(100 + Math.random() * 900)}`;
 
     onCreateDocument({
       id: `doc-${Date.now()}`,
@@ -495,26 +644,16 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
       items: selectedItems,
       subtotal,
       tax,
-      discount: 0,
+      discount,
       totalAmount,
       deliveryStatus: docType === 'RECEIPT' ? 'DELIVERED' : 'PREPARING',
-      notes: notes || undefined,
+      notes: notes.trim() || undefined,
       issuedBy: currentUser.name,
-      issuedAt: new Date().toISOString()
+      issuedAt: resolvedIssuedAt
     });
 
     setCreateModalOpen(false);
-    setSelectedCustomerId('');
-    setSelectedSupplierId('');
-    setCustName('');
-    setCustAddress('');
-    setCustPhone('');
-    setCustTaxId('');
-    setRecipientName('');
-    setPoReferenceNo('');
-    setShippingMethod('แก่นกรีนส่งเอง');
-    setSelectedItems([]);
-    setNotes('');
+    resetFormState();
   };
 
   const handleExportImage = async (doc: DocumentInfo) => {
@@ -706,9 +845,9 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
 
             <button
               onClick={() => {
-                setPoReferenceNo('');
+                resetFormState();
                 setCreateModalOpen(true);
-                if (selectedItems.length === 0) handleAddItemRow();
+                handleAddItemRow();
               }}
               className="flex items-center gap-1.5 px-4 py-2 bg-[#5A8F3E] hover:bg-[#436E2C] text-white rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
             >
@@ -908,6 +1047,17 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                           <span>ดูเอกสาร</span>
                         </button>
 
+                        {onUpdateDocument && canEditDocument(doc) && (
+                          <button
+                            onClick={() => handleOpenEditDoc(doc)}
+                            className="px-2.5 py-1.5 text-xs font-medium text-[#8B5E34] bg-[#FAF8F3] hover:bg-[#EFECE2] rounded-lg inline-flex items-center gap-1 border border-[#E6E2D6]"
+                            title="แก้ไขรายละเอียดและรายการสินค้าในเอกสารนี้"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>แก้ไข</span>
+                          </button>
+                        )}
+
                         {doc.type !== 'RECEIPT' && (
                           <button
                             onClick={() =>
@@ -957,21 +1107,59 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
         )}
       </div>
 
-      {/* Create New Commercial Document Modal (Customer or Supplier Linker) */}
+      {/* Create / Edit Commercial Document Modal (Customer or Supplier Linker) */}
       {createModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#23311D]/60 backdrop-blur-sm p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-[#E6E2D6] my-8 text-xs">
             <div className="flex justify-between items-center pb-3 border-b border-[#E6E2D6]">
               <h3 className="font-bold text-[#263E1A] text-base flex items-center gap-2">
-                <FileText className="w-5 h-5 text-[#5A8F3E]" />
-                <span>ออกเอกสารการค้า KAEN GREEN (เชื่อมโยงลูกค้า / ผู้จัดส่งสินค้า Supplier)</span>
+                {editingDoc ? (
+                  <Edit3 className="w-5 h-5 text-[#8B5E34]" />
+                ) : (
+                  <FileText className="w-5 h-5 text-[#5A8F3E]" />
+                )}
+                <span>
+                  {editingDoc
+                    ? `แก้ไขเอกสารการค้า (${editingDoc.documentNo})`
+                    : 'ออกเอกสารการค้า KAEN GREEN (เชื่อมโยงลูกค้า / ผู้จัดส่งสินค้า Supplier)'}
+                </span>
               </h3>
-              <button onClick={() => setCreateModalOpen(false)}>
+              <button
+                onClick={() => {
+                  setCreateModalOpen(false);
+                  resetFormState();
+                }}
+              >
                 <X className="w-4 h-4 text-[#8B5E34]" />
               </button>
             </div>
 
             <form onSubmit={handleCreateSubmit} className="space-y-4 mt-4">
+              {/* Document No & Issue Date Row */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#FAF8F3] p-3 rounded-xl border border-[#E6E2D6]">
+                <div>
+                  <label className="font-semibold text-[#23311D] block mb-1">
+                    เลขที่เอกสาร {editingDoc ? '*' : '(เว้นว่างเพื่อรันอัตโนมัติ)'}
+                  </label>
+                  <input
+                    type="text"
+                    required={Boolean(editingDoc)}
+                    placeholder="เช่น DO-202612-101"
+                    value={documentNoInput}
+                    onChange={e => setDocumentNoInput(e.target.value)}
+                    className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg font-mono focus:outline-none focus:border-[#5A8F3E]"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-[#23311D] block mb-1">วันที่ออกเอกสาร</label>
+                  <input
+                    type="date"
+                    value={issuedDateInput}
+                    onChange={e => setIssuedDateInput(e.target.value)}
+                    className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg font-mono focus:outline-none focus:border-[#5A8F3E]"
+                  />
+                </div>
+              </div>
               {/* Step 1: Document Type */}
               <div>
                 <label className="font-semibold text-[#23311D] block mb-1.5">1. เลือกประเภทเอกสารการค้า</label>
@@ -1226,51 +1414,114 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                   </button>
                 </div>
 
-                <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
                   {selectedItems.map((item, idx) => (
                     <div
                       key={idx}
-                      className="flex items-center gap-2 bg-[#F7F5EF] p-2 rounded-xl border border-[#E6E2D6]"
+                      className="flex flex-col sm:flex-row sm:items-center gap-2 bg-[#F7F5EF] p-2.5 rounded-xl border border-[#E6E2D6]"
                     >
-                      <select
-                        value={item.productId}
-                        onChange={e => handleItemProductChange(idx, e.target.value)}
-                        className="flex-1 p-2 bg-white border border-[#E6E2D6] rounded-lg text-xs font-medium"
-                      >
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <select
+                          value={item.productId}
+                          onChange={e => handleItemProductChange(idx, e.target.value)}
+                          className="w-full p-2 bg-white border border-[#E6E2D6] rounded-lg text-xs font-medium"
+                        >
+                          {!item.productId && (
+                            <option value="">
+                              [กำหนดเอง] {item.productName} ({item.unit})
+                            </option>
+                          )}
+                          {products.map(p => (
+                            <option key={p.id} value={p.id}>
+                              [{p.code}] {p.name} (฿{docType === 'PURCHASE_ORDER' ? p.costPrice : p.sellingPrice})
+                            </option>
+                          ))}
+                        </select>
                         {!item.productId && (
-                          <option value="">
-                            [PO] {item.productName} ({item.unit} · ฿{item.unitPrice.toLocaleString()})
-                          </option>
+                          <input
+                            type="text"
+                            value={item.productName}
+                            onChange={e => handleItemNameChange(idx, e.target.value)}
+                            placeholder="แก้ไขชื่อรายการสินค้า..."
+                            className="w-full px-2 py-1 bg-white border border-[#E6E2D6] rounded-lg text-[11px]"
+                          />
                         )}
-                        {products.map(p => (
-                          <option key={p.id} value={p.id}>
-                            [{p.code}] {p.name} (฿{docType === 'PURCHASE_ORDER' ? p.costPrice : p.sellingPrice})
-                          </option>
-                        ))}
-                      </select>
+                      </div>
 
-                      <input
-                        type="number"
-                        min="1"
-                        value={item.quantity}
-                        onChange={e => handleItemQtyChange(idx, parseInt(e.target.value) || 1)}
-                        className="w-16 p-2 text-center bg-white border border-[#E6E2D6] rounded-lg font-bold font-mono tabular-nums"
-                      />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex flex-col">
+                          <span className="text-[10px] text-[#6B665B] px-0.5">จำนวน</span>
+                          <input
+                            type="number"
+                            min="1"
+                            value={item.quantity}
+                            onChange={e => handleItemQtyChange(idx, parseInt(e.target.value) || 1)}
+                            className="w-16 p-1.5 text-center bg-white border border-[#E6E2D6] rounded-lg font-bold font-mono tabular-nums"
+                          />
+                        </div>
 
-                      <span className="w-20 text-right font-bold text-[#5A8F3E] font-mono tabular-nums">
-                        ฿{item.amount.toLocaleString()}
-                      </span>
+                        <div className="flex flex-col">
+                          <span className="text-[10px] text-[#6B665B] px-0.5">ราคา/หน่วย</span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={item.unitPrice}
+                            onChange={e => handleItemUnitPriceChange(idx, parseFloat(e.target.value) || 0)}
+                            className="w-20 p-1.5 text-right bg-white border border-[#E6E2D6] rounded-lg font-mono tabular-nums"
+                          />
+                        </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveItemRow(idx)}
-                        className="p-1.5 text-[#8B5E34] hover:text-[#DC2626]"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
+                        <div className="w-20 text-right pt-3.5 font-bold text-[#5A8F3E] font-mono tabular-nums">
+                          ฿{item.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveItemRow(idx)}
+                          className="p-1.5 mt-3.5 text-[#8B5E34] hover:text-[#DC2626]"
+                          title="ลบรายการนี้"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
+
+                {/* Live Totals & Discount Bar */}
+                {(() => {
+                  const liveSubtotal = Number(selectedItems.reduce((acc, i) => acc + i.amount, 0).toFixed(2));
+                  const liveDiscount = Math.max(0, Math.min(liveSubtotal, Number(discountInput) || 0));
+                  const liveTax = Number((Math.max(0, liveSubtotal - liveDiscount) * 0.07).toFixed(2));
+                  const liveTotal = Number((Math.max(0, liveSubtotal - liveDiscount) + liveTax).toFixed(2));
+                  return (
+                    <div className="mt-3 p-3 rounded-xl bg-[#FAF8F3] border border-[#E6E2D6] flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <label className="font-semibold text-[#23311D]">ส่วนลด (บาท):</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={discountInput}
+                          onChange={e => setDiscountInput(Math.max(0, parseFloat(e.target.value) || 0))}
+                          className="w-24 p-1.5 text-right bg-white border border-[#E6E2D6] rounded-lg font-mono tabular-nums"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums text-right">
+                        <span className="text-[#6B665B]">
+                          ก่อน VAT: ฿{liveSubtotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        </span>
+                        <span className="text-[#6B665B]">
+                          VAT 7%: ฿{liveTax.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        </span>
+                        <span className="font-bold text-[#263E1A] text-sm">
+                          ยอดสุทธิ: ฿{liveTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1299,7 +1550,10 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
               <div className="pt-3 border-t border-[#E6E2D6] flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setCreateModalOpen(false)}
+                  onClick={() => {
+                    setCreateModalOpen(false);
+                    resetFormState();
+                  }}
                   className="px-4 py-2 bg-[#F7F5EF] text-[#23311D] rounded-xl font-medium"
                 >
                   ยกเลิก
@@ -1308,7 +1562,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                   type="submit"
                   className="px-5 py-2 bg-[#5A8F3E] hover:bg-[#436E2C] text-white rounded-xl font-semibold"
                 >
-                  บันทึกและออกเอกสารการค้า
+                  {editingDoc ? 'บันทึกการแก้ไขเอกสาร' : 'บันทึกและออกเอกสารการค้า'}
                 </button>
               </div>
             </form>
@@ -1353,7 +1607,17 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                 <span>กลับหน้ารายการเอกสาร</span>
               </button>
 
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                {onUpdateDocument && canEditDocument(previewDoc) && (
+                  <button
+                    onClick={() => handleOpenEditDoc(previewDoc)}
+                    className="px-4 py-2 bg-white hover:bg-[#EFECE2] text-[#8B5E34] border border-[#E6E2D6] font-medium rounded-xl flex items-center gap-1.5"
+                  >
+                    <Edit3 className="w-4 h-4" />
+                    <span>แก้ไขเอกสาร</span>
+                  </button>
+                )}
+
                 <button
                   onClick={() => handleExportImage(previewDoc)}
                   className="px-4 py-2 bg-[#5A8F3E] hover:bg-[#436E2C] text-white font-medium rounded-xl flex items-center gap-1.5"

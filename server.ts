@@ -404,6 +404,36 @@ async function startServer() {
     res.json({ success: true, document: newDoc, data: db });
   });
 
+  // Update existing Commercial Document
+  app.put('/api/documents/:id', (req, res) => {
+    const { id } = req.params;
+    const { document: updatedDoc, operatorName } = req.body;
+    if (!updatedDoc || !Array.isArray(updatedDoc.items) || updatedDoc.items.length === 0) {
+      return res.status(400).json({ error: 'เอกสารต้องมีรายการสินค้าอย่างน้อย 1 รายการ' });
+    }
+
+    const idx = db.documents.findIndex(d => d.id === id);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'ไม่พบเอกสารที่ต้องการแก้ไข' });
+    }
+
+    const merged = {
+      ...db.documents[idx],
+      ...updatedDoc,
+      id
+    };
+    db.documents[idx] = merged;
+    db.logs.unshift({
+      id: `log-${Date.now()}`,
+      action: 'DOCUMENT_UPDATED',
+      details: `แก้ไขเอกสาร ${merged.documentNo} (${merged.customerName})`,
+      user: operatorName || 'System',
+      timestamp: new Date().toISOString()
+    });
+    saveDB(db);
+    res.json({ success: true, document: merged, data: db });
+  });
+
   // Update Delivery Status
   app.post('/api/documents/status', (req, res) => {
     const {
