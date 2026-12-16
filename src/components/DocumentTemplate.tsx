@@ -281,7 +281,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
 
         <div className="space-y-1.5 text-xs text-[#6B665B] bg-[#FAF8F3] p-4 rounded-xl border border-[#E6E2D6]">
           <div className="flex justify-between">
-            <span>รวมเงินก่อนภาษี (Subtotal)</span>
+            <span>{document.tax > 0 ? 'รวมเงินก่อนภาษี (Subtotal)' : 'รวมเป็นเงิน (Subtotal)'}</span>
             <span className="font-mono font-medium text-[#23311D] tabular-nums">
               ฿{document.subtotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
             </span>
@@ -295,7 +295,7 @@ export const DocumentTemplate: React.FC<DocumentTemplateProps> = ({
             </div>
           )}
           <div className="flex justify-between">
-            <span>ภาษีมูลค่าเพิ่ม VAT 7%</span>
+            <span>{document.tax > 0 ? 'ภาษีมูลค่าเพิ่ม VAT 7%' : 'ภาษีมูลค่าเพิ่ม (ไม่รวม VAT)'}</span>
             <span className="font-mono font-medium text-[#23311D] tabular-nums">
               ฿{document.tax.toLocaleString(undefined, { minimumFractionDigits: 2 })}
             </span>

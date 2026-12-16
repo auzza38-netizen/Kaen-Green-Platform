@@ -115,6 +115,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
   const [documentNoInput, setDocumentNoInput] = useState('');
   const [issuedDateInput, setIssuedDateInput] = useState(() => new Date().toISOString().slice(0, 10));
   const [discountInput, setDiscountInput] = useState<number>(0);
+  const [includeVat, setIncludeVat] = useState<boolean>(true);
   const [partyType, setPartyType] = useState<'CUSTOMER' | 'SUPPLIER'>('CUSTOMER');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
   const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
@@ -143,6 +144,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     setDocumentNoInput('');
     setIssuedDateInput(new Date().toISOString().slice(0, 10));
     setDiscountInput(0);
+    setIncludeVat(true);
     setSelectedCustomerId('');
     setSelectedSupplierId('');
     setCustName('');
@@ -174,6 +176,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
         : parsedDate.toISOString().slice(0, 10)
     );
     setDiscountInput(Math.max(0, Number(doc.discount) || 0));
+    setIncludeVat(Number(doc.tax) > 0);
 
     const isSup = doc.partyType === 'SUPPLIER' || Boolean(doc.supplierId);
     setPartyType(isSup ? 'SUPPLIER' : 'CUSTOMER');
@@ -433,6 +436,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     setDocumentNoInput('');
     setIssuedDateInput(new Date().toISOString().slice(0, 10));
     setDiscountInput(Math.max(0, Number(sourceDoc.discount) || 0));
+    setIncludeVat(Number(sourceDoc.tax) > 0);
     setDocType(targetType);
     const isSup = sourceDoc.partyType === 'SUPPLIER' || Boolean(sourceDoc.supplierId);
     setPartyType(isSup ? 'SUPPLIER' : 'CUSTOMER');
@@ -471,6 +475,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     setDocumentNoInput('');
     setIssuedDateInput(new Date().toISOString().slice(0, 10));
     setDiscountInput(0);
+    setIncludeVat(true);
     setDocType('DELIVERY_NOTE');
     setPartyType('CUSTOMER');
     setSelectedSupplierId('');
@@ -577,7 +582,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
     const subtotal = Number(selectedItems.reduce((acc, i) => acc + i.amount, 0).toFixed(2));
     const discount = Math.max(0, Math.min(subtotal, Number(discountInput) || 0));
     const taxableAmount = Math.max(0, subtotal - discount);
-    const tax = Number((taxableAmount * 0.07).toFixed(2));
+    const tax = includeVat ? Number((taxableAmount * 0.07).toFixed(2)) : 0;
     const totalAmount = Number((taxableAmount + tax).toFixed(2));
 
     const resolvedIssuedAt = issuedDateInput
@@ -1489,31 +1494,66 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({
                   ))}
                 </div>
 
-                {/* Live Totals & Discount Bar */}
+                {/* Live Totals, VAT Mode & Discount Bar */}
                 {(() => {
                   const liveSubtotal = Number(selectedItems.reduce((acc, i) => acc + i.amount, 0).toFixed(2));
                   const liveDiscount = Math.max(0, Math.min(liveSubtotal, Number(discountInput) || 0));
-                  const liveTax = Number((Math.max(0, liveSubtotal - liveDiscount) * 0.07).toFixed(2));
-                  const liveTotal = Number((Math.max(0, liveSubtotal - liveDiscount) + liveTax).toFixed(2));
+                  const liveTaxable = Math.max(0, liveSubtotal - liveDiscount);
+                  const liveTax = includeVat ? Number((liveTaxable * 0.07).toFixed(2)) : 0;
+                  const liveTotal = Number((liveTaxable + liveTax).toFixed(2));
                   return (
-                    <div className="mt-3 p-3 rounded-xl bg-[#FAF8F3] border border-[#E6E2D6] flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-2">
-                        <label className="font-semibold text-[#23311D]">ส่วนลด (บาท):</label>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={discountInput}
-                          onChange={e => setDiscountInput(Math.max(0, parseFloat(e.target.value) || 0))}
-                          className="w-24 p-1.5 text-right bg-white border border-[#E6E2D6] rounded-lg font-mono tabular-nums"
-                        />
+                    <div className="mt-3 p-3 rounded-xl bg-[#FAF8F3] border border-[#E6E2D6] space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <label className="font-semibold text-[#23311D]">ภาษีมูลค่าเพิ่ม (VAT):</label>
+                          <div className="inline-flex bg-white p-0.5 rounded-lg border border-[#E6E2D6]">
+                            <button
+                              type="button"
+                              onClick={() => setIncludeVat(true)}
+                              className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
+                                includeVat ? 'bg-[#5A8F3E] text-white' : 'text-[#6B665B] hover:text-[#23311D]'
+                              }`}
+                            >
+                              รวม VAT 7%
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setIncludeVat(false)}
+                              className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
+                                !includeVat ? 'bg-[#8B5E34] text-white' : 'text-[#6B665B] hover:text-[#23311D]'
+                              }`}
+                            >
+                              ไม่รวม VAT
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <label className="font-semibold text-[#23311D]">ส่วนลด (บาท):</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={discountInput}
+                            onChange={e => setDiscountInput(Math.max(0, parseFloat(e.target.value) || 0))}
+                            className="w-24 p-1.5 text-right bg-white border border-[#E6E2D6] rounded-lg font-mono tabular-nums"
+                          />
+                        </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono tabular-nums text-right">
+
+                      <div className="pt-2 border-t border-[#E6E2D6] flex flex-wrap items-center justify-end gap-x-4 gap-y-1 font-mono tabular-nums text-right">
                         <span className="text-[#6B665B]">
-                          ก่อน VAT: ฿{liveSubtotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                          ยอดสินค้า: ฿{liveSubtotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
                         </span>
+                        {liveDiscount > 0 && (
+                          <span className="text-[#8B5E34]">
+                            ส่วนลด: -฿{liveDiscount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                          </span>
+                        )}
                         <span className="text-[#6B665B]">
-                          VAT 7%: ฿{liveTax.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                          {includeVat
+                            ? `VAT 7%: ฿${liveTax.toLocaleString(undefined, { minimumFractionDigits: 2 })}`
+                            : 'ไม่รวม VAT (฿0.00)'}
                         </span>
                         <span className="font-bold text-[#263E1A] text-sm">
                           ยอดสุทธิ: ฿{liveTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
